@@ -7,6 +7,7 @@ import com.reservation.reservation.entity.ReservationStatus;
 import com.reservation.reservation.repository.ReservationRepository;
 import com.reservation.space.entity.Space;
 import com.reservation.space.repository.SpaceRepository;
+import com.reservation.space.service.SpaceService;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -15,15 +16,11 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
 
 @Service
 public class ReservationService {
-
-    private static final LocalTime OPEN_TIME = LocalTime.of(9, 0);
-    private static final LocalTime CLOSE_TIME = LocalTime.of(21, 0);
 
     private static final List<ReservationStatus> OCCUPIED_STATUSES =
             List.of(
@@ -33,19 +30,21 @@ public class ReservationService {
 
     private final ReservationRepository reservationRepository;
     private final SpaceRepository spaceRepository;
+    private final SpaceService spaceService;
 
     public ReservationService(
             ReservationRepository reservationRepository,
-            SpaceRepository spaceRepository) {
+            SpaceRepository spaceRepository,
+            SpaceService spaceService) {
 
         this.reservationRepository = reservationRepository;
         this.spaceRepository = spaceRepository;
+        this.spaceService = spaceService;
     }
 
     // ========================================
     // 1. 예약 생성
     // ========================================
-
     @Transactional
     public Reservation createReservation(
             Long userId,
@@ -76,6 +75,13 @@ public class ReservationService {
                     "현재 예약할 수 없는 회의실입니다."
             );
         }
+
+        // 공간별·요일별 운영시간 검증
+        spaceService.validateWithinOperatingHours(
+                spaceId,
+                startAt,
+                endAt
+        );
 
         // 예약 시간 중복 검사
         // 만료된 결제대기 예약은 Repository에서 제외
@@ -111,7 +117,6 @@ public class ReservationService {
     // ========================================
     // 2. 사용자별 예약 목록 조회
     // ========================================
-
     @Transactional(readOnly = true)
     public List<Reservation> getMyReservations(Long userId) {
 
@@ -128,7 +133,6 @@ public class ReservationService {
     // ========================================
     // 3. 예약 상세 조회
     // ========================================
-
     @Transactional(readOnly = true)
     public Reservation getReservation(Long reservationId) {
 
@@ -149,7 +153,6 @@ public class ReservationService {
     // ========================================
     // 4. 캘린더 예약 가능 시간 조회
     // ========================================
-
     @Transactional(readOnly = true)
     public AvailabilityResponse getAvailability(
             Long spaceId,
@@ -175,8 +178,26 @@ public class ReservationService {
             );
         }
 
-        LocalDateTime dayStart = date.atTime(OPEN_TIME);
-        LocalDateTime dayEnd = date.atTime(CLOSE_TIME);
+        // 해당 공간의 날짜별 운영시간 조회
+        var operatingWindow =
+                spaceService.getOperatingWindow(spaceId, date);
+
+        // 휴무일에는 예약 가능 시간 없음
+        if (operatingWindow.closed()) {
+            return new AvailabilityResponse(
+                    spaceId,
+                    date,
+                    List.of(),
+                    List.of()
+            );
+        }
+
+        // 공간의 실제 운영시간 적용
+        LocalDateTime dayStart =
+                date.atTime(operatingWindow.open());
+
+        LocalDateTime dayEnd =
+                date.atTime(operatingWindow.close());
 
         // 확정 예약 및 유효한 결제대기 예약만 조회
         List<Reservation> reservations =
@@ -195,10 +216,25 @@ public class ReservationService {
 
         LocalDateTime now = LocalDateTime.now();
 
-        // 09:00부터 21:00까지 10분 간격으로 확인
-        LocalDateTime slotStart = dayStart;
+        // 운영시간 시작점을 예약 가능한 10분 단위에 맞춤
+        LocalDateTime slotStart =
+                dayStart.withSecond(0).withNano(0);
 
-        while (slotStart.isBefore(dayEnd)) {
+        int minuteRemainder = slotStart.getMinute() % 10;
+
+        if (minuteRemainder != 0) {
+            slotStart = slotStart.plusMinutes(
+                    10 - minuteRemainder
+            );
+        }
+
+        if (slotStart.isBefore(dayStart)) {
+            slotStart = slotStart.plusMinutes(10);
+        }
+
+        // 실제 운영시간 범위에서 10분 간격으로 확인
+        // 운영 종료시간을 초과하는 슬롯은 생성하지 않음
+        while (!slotStart.plusMinutes(10).isAfter(dayEnd)) {
 
             LocalDateTime slotEnd = slotStart.plusMinutes(10);
 
@@ -244,7 +280,6 @@ public class ReservationService {
     // ========================================
     // 5. 예약 변경
     // ========================================
-
     @Transactional
     public Reservation updateReservation(
             Long reservationId,
@@ -294,6 +329,13 @@ public class ReservationService {
             );
         }
 
+        // 변경하려는 시간이 공간의 실제 운영시간에 포함되는지 검증
+        spaceService.validateWithinOperatingHours(
+                spaceId,
+                newStartAt,
+                newEndAt
+        );
+
         // 락 획득 후 예약 조회
         Reservation reservation =
                 reservationRepository.findById(reservationId)
@@ -309,7 +351,6 @@ public class ReservationService {
             );
         }
 
-        // PR #1 리뷰 반영
         // 확정된 예약은 변경 불가
         if (reservation.getStatus() == ReservationStatus.CONFIRMED) {
             throw new ResponseStatusException(
@@ -365,7 +406,6 @@ public class ReservationService {
     // ========================================
     // 6. 예약 취소
     // ========================================
-
     @Transactional
     public Reservation cancelReservation(
             Long reservationId,
@@ -426,7 +466,6 @@ public class ReservationService {
     // ========================================
     // 7. 예약 시간 공통 검증
     // ========================================
-
     private void validateReservationTime(
             LocalDateTime startAt,
             LocalDateTime endAt) {
@@ -482,15 +521,8 @@ public class ReservationService {
             );
         }
 
-        // 운영시간 검사: 09:00 ~ 21:00
-        if (startAt.toLocalTime().isBefore(OPEN_TIME)
-                || !startAt.toLocalTime().isBefore(CLOSE_TIME)
-                || endAt.toLocalTime().isAfter(CLOSE_TIME)) {
-
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "예약 가능 시간은 09:00~21:00입니다."
-            );
-        }
+        // 공간별 운영시간 검증은
+        // createReservation, updateReservation에서
+        // SpaceService를 통해 별도로 처리
     }
 }
