@@ -1,6 +1,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import "./App.css";
+import { authHeader } from "./lib/api.js";
+import PopularSpaces from "./pages/PopularSpaces.jsx";
+import SpaceSearch from "./pages/SpaceSearch.jsx";
+import AdminSpaces from "./pages/admin/AdminSpaces.jsx";
 
 const OPEN = 9 * 60;
 const CLOSE = 21 * 60;
@@ -15,7 +19,7 @@ async function api(path, options = {}) {
   try {
     response = await fetch(`/api${path}`, {
       ...options,
-      headers: { "Content-Type": "application/json", ...options.headers },
+      headers: { "Content-Type": "application/json", ...authHeader(), ...options.headers },
     });
   } catch {
     throw new Error("Spring Boot 서버에 연결할 수 없습니다. 8080 포트를 확인하세요.");
@@ -259,8 +263,10 @@ function ReservationTimeline({
   );
 }
 
-export default function App() {
-  const [page, setPage] = useState("booking");
+export default function App({ user, onLogout }) {
+  const [page, setPage] = useState("home");
+  // 메인 인기 공간에서 누른 공간을 공간 검색 화면의 상세로 바로 열기
+  const [spaceFocus, setSpaceFocus] = useState({ id: null, n: 0 });
   const [day, setDay] = useState(tomorrow);
   const [bookings, setBookings] = useState([]);
   const [myServerBookings, setMyServerBookings] = useState([]);
@@ -510,6 +516,27 @@ export default function App() {
     mine: "나의 예약",
     stats: "이용 현황",
     settings: "설정",
+    admin: "공간 관리",
+  };
+
+  const isAdmin = user?.role === "ADMIN";
+  const menus = isAdmin ? [...MENU, { id: "admin", icon: "⚒", label: "공간 관리" }] : MENU;
+
+  const openSpace = (spaceId) => {
+    setSpaceFocus((f) => ({ id: spaceId, n: f.n + 1 }));
+    goPage("spaces");
+  };
+
+  const browseSpaces = () => {
+    setSpaceFocus((f) => ({ id: null, n: f.n + 1 }));
+    goPage("spaces");
+  };
+
+  // 공간 상세의 "예약하기" → 예약 화면으로 (캘린더 연동은 예약 파트)
+  const reserveSpace = (space, selectedDay) => {
+    if (selectedDay) setDay(selectedDay);
+    goPage("booking");
+    openReservation(space.id);
   };
 
   return (
@@ -541,13 +568,13 @@ export default function App() {
         </div>
 
         <nav className="sidebar-menu">
-          {MENU.map((menu) => (
+          {menus.map((menu) => (
             <button
               key={menu.id}
               className={
                 page === menu.id ? "active" : ""
               }
-              onClick={() => goPage(menu.id)}
+              onClick={() => (menu.id === "spaces" ? browseSpaces() : goPage(menu.id))}
             >
               <span className="menu-icon">
                 {menu.icon}
@@ -584,11 +611,14 @@ export default function App() {
           </div>
 
           <div className="profile">
-            <span className="profile-avatar">ON</span>
+            <span className="profile-avatar">{user?.name?.slice(0, 1) ?? "ON"}</span>
             <div>
-              <strong>OneSlot 사용자</strong>
-              <small>체험용 계정</small>
+              <strong>{user?.name ?? "OneSlot 사용자"}</strong>
+              <small>{isAdmin ? "관리자" : user?.loginId}</small>
             </div>
+            <button className="os-logout" onClick={onLogout}>
+              로그아웃
+            </button>
           </div>
         </div>
       </aside>
@@ -604,7 +634,7 @@ export default function App() {
 
           <div className="topbar-right">
             <span className="demo-badge">
-              ● API 연결 모드 · 사용자 1
+              ● {user?.name ?? "사용자"} 님{isAdmin ? " · 관리자" : ""}
             </span>
 
             <button
@@ -617,7 +647,7 @@ export default function App() {
               ?
             </button>
 
-            <span className="top-avatar">ON</span>
+            <span className="top-avatar">{user?.name?.slice(0, 1) ?? "ON"}</span>
           </div>
         </header>
 
@@ -642,19 +672,25 @@ export default function App() {
                   ? "원하는 공간과 이용 시간을 직접 선택해 보세요."
                   : page === "mine"
                   ? "예약 내역을 확인하고 취소할 수 있습니다."
+                  : page === "spaces"
+                  ? "날짜·시간·인원·지역으로 예약 가능한 공간을 찾아보세요."
+                  : page === "admin"
+                  ? "공간 정보, 운영 시간, 사진을 관리합니다."
                   : "효율적인 공간 이용을 위한 OneSlot 서비스"}
               </p>
             </div>
 
-            <button
-              className="primary-button"
-              onClick={() => {
-                goPage("booking");
-                openReservation();
-              }}
-            >
-              + 새 예약
-            </button>
+            {page !== "admin" && (
+              <button
+                className="primary-button"
+                onClick={() => {
+                  goPage("booking");
+                  openReservation();
+                }}
+              >
+                + 새 예약
+              </button>
+            )}
           </div>
 
           {/* 홈 */}
@@ -731,6 +767,11 @@ export default function App() {
                   </div>
                 </div>
               </section>
+
+              {/* RSV_UI_002 메인 인기 공간 */}
+              {page === "home" && (
+                <PopularSpaces onOpenSpace={openSpace} onSeeAll={browseSpaces} />
+              )}
             </>
           )}
 
@@ -885,10 +926,20 @@ export default function App() {
             </section>
           )}
 
-          {/* 공간 목록 */}
-          {(page === "home" ||
-            page === "booking" ||
-            page === "spaces") && (
+          {/* RSV_UI_005·006 공간 검색·상세 (실제 API) */}
+          {page === "spaces" && (
+            <SpaceSearch
+              key={spaceFocus.n}
+              initialSpaceId={spaceFocus.id}
+              onReserve={reserveSpace}
+            />
+          )}
+
+          {/* RSV_UI_009 관리자 공간 관리 */}
+          {page === "admin" && isAdmin && <AdminSpaces onMessage={showMessage} />}
+
+          {/* 예약 화면용 공간 카드 (예약 파트에서 실제 공간 API로 교체 예정) */}
+          {page === "booking" && (
             <section className="content-card">
               <div className="section-header">
                 <div>
