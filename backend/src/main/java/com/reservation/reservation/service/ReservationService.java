@@ -1,6 +1,9 @@
 
 package com.reservation.reservation.service;
 
+import com.reservation.notification.event.ReservationEvent;
+import org.springframework.context.ApplicationEventPublisher;
+
 import com.reservation.reservation.dto.AvailabilityResponse;
 import com.reservation.reservation.entity.Reservation;
 import com.reservation.reservation.entity.ReservationStatus;
@@ -31,15 +34,18 @@ public class ReservationService {
     private final ReservationRepository reservationRepository;
     private final SpaceRepository spaceRepository;
     private final SpaceService spaceService;
+    private final ApplicationEventPublisher events;
 
     public ReservationService(
             ReservationRepository reservationRepository,
             SpaceRepository spaceRepository,
-            SpaceService spaceService) {
+            SpaceService spaceService,
+            ApplicationEventPublisher events) {
 
         this.reservationRepository = reservationRepository;
         this.spaceRepository = spaceRepository;
         this.spaceService = spaceService;
+        this.events = events;
     }
 
     // ========================================
@@ -475,7 +481,10 @@ public class ReservationService {
 
         reservation.setStatus(ReservationStatus.CANCELLED);
 
-        return reservationRepository.saveAndFlush(reservation);
+        Reservation saved = reservationRepository.saveAndFlush(reservation);
+        // 자리가 풀렸으니 빈자리 알림 신청자에게 알림 (커밋 후 처리, 양가연)
+        events.publishEvent(ReservationEvent.cancelled(saved.getId()));
+        return saved;
     }
 
     // ========================================

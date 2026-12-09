@@ -1,5 +1,8 @@
 package com.reservation.payment.service;
 
+import com.reservation.notification.event.ReservationEvent;
+import org.springframework.context.ApplicationEventPublisher;
+
 import com.reservation.payment.entity.PaymentStatus;
 import com.reservation.payment.repository.PaymentRepository;
 import com.reservation.payment.reservation.ReservationPort;
@@ -32,15 +35,18 @@ public class PaymentExpirationService {
     private final ReservationPort reservationPort;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
 
     public PaymentExpirationService(PaymentRepository paymentRepository,
                                     ReservationPort reservationPort,
                                     TransactionTemplate paymentTransactionTemplate,
-                                    Clock clock) {
+                                    Clock clock,
+                                    ApplicationEventPublisher events) {
         this.paymentRepository = paymentRepository;
         this.reservationPort = reservationPort;
         this.tx = paymentTransactionTemplate;
         this.clock = clock;
+        this.events = events;
     }
 
     /** @return 만료 처리한 예약 수 */
@@ -83,6 +89,7 @@ public class PaymentExpirationService {
         if (changed) {
             paymentRepository.changeStatusByReservation(
                     reservationId, PaymentStatus.READY, PaymentStatus.CANCELED, now);
+            events.publishEvent(ReservationEvent.expired(reservationId));   // 🔔 만료 + 빈자리 알림
         }
         return changed;
     }

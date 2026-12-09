@@ -5,6 +5,8 @@ import { authHeader } from "./lib/api.js";
 import PopularSpaces from "./pages/PopularSpaces.jsx";
 import SpaceSearch from "./pages/SpaceSearch.jsx";
 import AdminSpaces from "./pages/admin/AdminSpaces.jsx";
+import BookingCalendar from "./components/BookingCalendar.jsx";
+import NotificationBell from "./components/NotificationBell.jsx";
 
 const STEP = 10;
 
@@ -712,6 +714,57 @@ export default function App({ user, onLogout }) {
     refreshBookings();
   };
 
+  // ========================================
+  // 달력·빈자리 알림 (담당: 양가연)
+  // ========================================
+
+  // 달력의 시작 시간 / 🔔 빈자리 알림 → 공간·날짜·시간이 채워진 예약 창 열기
+  const openPrefilled = (spaceId, date, startMin, endMin) => {
+    const id = Number(spaceId);
+    if (!rooms.some((r) => r.id === id)) {
+      showMessage("지금은 예약할 수 없는 공간이에요.");
+      return;
+    }
+    setDay(date);
+    setPage("booking");
+    setCancelTarget(null);
+    setEditingBooking(null);
+    setRoomId(id);
+    setStart(startMin);
+    setEnd(endMin ?? startMin + 60);
+    setPurpose("팀 회의");
+    setModalOpen(true);
+    refreshBookings();
+  };
+
+  const openSlotFromNotification = (spaceId, startAt, endAt) =>
+    openPrefilled(
+      spaceId,
+      startAt.slice(0, 10),
+      minutesFromClock(startAt.slice(11)),
+      endAt ? minutesFromClock(endAt.slice(11)) : null
+    );
+
+  const subscribeWaitlist = async (targetRoom, date, startMin, endMin) => {
+    try {
+      await api("/waitlist", {
+        method: "POST",
+        body: JSON.stringify({
+          spaceId: targetRoom.id,
+          startAt: `${date}T${toTime(startMin)}:00`,
+          endAt: `${date}T${toTime(endMin)}:00`,
+        }),
+      });
+      showMessage(`🔔 ${targetRoom.name} ${toTime(startMin)}~${toTime(endMin)} 빈자리 알림을 신청했어요. 자리가 나면 위쪽 종으로 알려 드려요.`);
+    } catch (error) {
+      showMessage(error.message);
+      if (error.status === 401) onLogout?.();
+    }
+  };
+
+  // 예약 창에 보여줄 금액 (서버와 같은 계산: 시간당 요금 × 분 / 60, 원 단위 버림)
+  const estimatedPrice = Math.floor(((room?.pricePerHour ?? 10000) * Math.max(0, end - start)) / 60);
+
   return (
     <div className="app-shell">
       {/* 사이드바 */}
@@ -810,6 +863,13 @@ export default function App({ user, onLogout }) {
               ● {user?.name ?? "사용자"} 님{isAdmin ? " · 관리자" : ""}
             </span>
 
+            <NotificationBell
+              api={api}
+              refreshKey={syncVersion}
+              onOpenSlot={openSlotFromNotification}
+              onGoMine={() => goPage("mine")}
+            />
+
             <button
               className="icon-button"
               title="도움말"
@@ -866,9 +926,8 @@ export default function App({ user, onLogout }) {
             )}
           </div>
 
-          {/* 홈 */}
-          {(page === "home" ||
-            page === "booking") && (
+          {/* 홈 (배너·요약은 대시보드에서만) */}
+          {page === "home" && (
             <>
               <section className="hero-card">
                 <div className="hero-text">
@@ -942,10 +1001,24 @@ export default function App({ user, onLogout }) {
               </section>
 
               {/* RSV_UI_002 메인 인기 공간 */}
-              {page === "home" && (
-                <PopularSpaces onOpenSpace={openSpace} onSeeAll={browseSpaces} />
-              )}
+              <PopularSpaces onOpenSpace={openSpace} onSeeAll={browseSpaces} />
             </>
+          )}
+
+          {/* 공간 예약: 월간 달력 + 선택한 날의 시작 시간 (양가연) */}
+          {page === "booking" && (
+            <BookingCalendar
+              api={api}
+              rooms={rooms}
+              day={day}
+              onSelectDay={setDay}
+              bookings={activeBookings}
+              windows={Object.fromEntries(rooms.map((r) => [r.id, ready ? getRoomHours(hours, r.id) : null]))}
+              ready={ready}
+              refreshKey={syncVersion}
+              onPickSlot={openPrefilled}
+              onWaitlist={subscribeWaitlist}
+            />
           )}
 
           {/* 예약 시간표 */}
@@ -1098,94 +1171,6 @@ export default function App({ user, onLogout }) {
           {/* RSV_UI_009 관리자 공간 관리 */}
           {page === "admin" && isAdmin && <AdminSpaces onMessage={showMessage} />}
 
-          {/* 예약 화면용 공간 카드 (예약 파트에서 실제 공간 API로 교체 예정) */}
-          {page === "booking" && (
-            <section className="content-card">
-              <div className="section-header">
-                <div>
-                  <span className="eyebrow">
-                    FIND YOUR SPACE
-                  </span>
-                  <h2>
-                    {page === "spaces"
-                      ? "모든 공간 둘러보기"
-                      : "추천 공간"}
-                  </h2>
-                  <p>
-                    목적에 맞는 공간을 선택하고
-                    원하는 시간을 예약하세요.
-                  </p>
-                </div>
-
-                {page !== "spaces" && (
-                  <button
-                    className="text-button"
-                    onClick={() =>
-                      goPage("spaces")
-                    }
-                  >
-                    전체 보기 →
-                  </button>
-                )}
-              </div>
-
-              <div className="room-grid">
-                {rooms.map((r) => (
-                  <article
-                    className="room-card"
-                    key={r.id}
-                  >
-                    <div
-                      className="room-picture"
-                      style={{
-                        backgroundColor:
-                          r.color,
-                      }}
-                    >
-                      <div className="picture-window" />
-                      <div className="picture-table" />
-                      <div className="picture-chair one" />
-                      <div className="picture-chair two" />
-                      <span className="picture-badge">
-                        공간
-                      </span>
-                    </div>
-
-                    <div className="room-body">
-                      <div className="room-title-row">
-                        <h3>{r.name}</h3>
-                        <span>
-                          ♙ {r.capacity}명
-                        </span>
-                      </div>
-
-                      <p className="room-location">
-                        ⌖ {r.location}
-                      </p>
-
-                      <p className="room-description">
-                        {r.description}
-                      </p>
-
-                      {r.pricePerHour != null && (
-                        <div className="feature-list"><span>시간당 {Number(r.pricePerHour).toLocaleString()}원</span></div>
-                      )}
-
-                      <button
-                        onClick={() => {
-                          goPage("booking");
-                          openReservation(r.id);
-                        }}
-                      >
-                        시간 선택하고 예약 →
-                      </button>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            </section>
-          )}
-
           {/* 나의 예약 */}
           {page === "mine" && (
             <section className="content-card">
@@ -1314,10 +1299,17 @@ export default function App({ user, onLogout }) {
               )}
 
               {cancelledBookings.length > 0 && (
-                <div className="cancelled-section">
-                  <h3>취소·만료된 예약</h3>
+                <details className="cancelled-section">
+                  {/* 평소엔 접어 두고, 누르면 펼쳐짐 */}
+                  <summary style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}>
+                    <span style={{ color: "#93a298", fontSize: 12 }}>▸</span>
+                    <h3 style={{ margin: 0 }}>취소·만료된 예약 ({cancelledBookings.length})</h3>
+                    <span style={{ fontSize: 11, color: "#a5b1a8" }}>눌러서 펼치기·접기</span>
+                  </summary>
 
-                  {cancelledBookings.map((b) => (
+                  {[...cancelledBookings]
+                    .sort((a, b) => `${b.day}${pad(b.start)}`.localeCompare(`${a.day}${pad(a.start)}`))
+                    .map((b) => (
                     <div
                       className="cancelled-item"
                       key={b.id}
@@ -1336,7 +1328,7 @@ export default function App({ user, onLogout }) {
                       <strong>{b.status === "EXPIRED" ? "예약 만료" : "취소 완료"}</strong>
                     </div>
                   ))}
-                </div>
+                </details>
               )}
             </section>
           )}
@@ -1893,6 +1885,18 @@ export default function App({ user, onLogout }) {
                 </div>
               </div>
 
+              {!editingBooking && (
+                <div className="oc-price">
+                  <span>
+                    예약 금액
+                    <small>
+                      시간당 {Number(room?.pricePerHour ?? 10000).toLocaleString("ko-KR")}원 × {durationText(start, end)}
+                    </small>
+                  </span>
+                  <strong>{won(estimatedPrice)}</strong>
+                </div>
+              )}
+
               {conflict && (
                 <div className="warning-box">
                   이미{" "}
@@ -1926,9 +1930,9 @@ export default function App({ user, onLogout }) {
               </label>
 
               <div className="booking-hint">
-                ✓ 앞 예약이 10:10에 끝나면
-                다음 예약은 10:10부터
-                가능합니다.
+                {editingBooking
+                  ? "✓ 앞 예약이 10:10에 끝나면 다음 예약은 10:10부터 가능합니다."
+                  : "⏱ 예약 후 10분 안에 결제해야 확정돼요. (나의 예약 → 결제하기)"}
               </div>
             </div>
 

@@ -1,5 +1,8 @@
 package com.reservation.payment.service;
 
+import com.reservation.notification.event.ReservationEvent;
+import org.springframework.context.ApplicationEventPublisher;
+
 import com.reservation.payment.dto.PaymentDtos.PaymentConfirmRequest;
 import com.reservation.payment.dto.PaymentDtos.PaymentHistoryItem;
 import com.reservation.payment.dto.PaymentDtos.PaymentReadyResponse;
@@ -56,19 +59,22 @@ public class PaymentService {
     private final PgClient pgClient;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
 
     public PaymentService(PaymentRepository paymentRepository,
                           RefundRepository refundRepository,
                           ReservationPort reservationPort,
                           PgClient pgClient,
                           TransactionTemplate paymentTransactionTemplate,
-                          Clock clock) {
+                          Clock clock,
+                          ApplicationEventPublisher events) {
         this.paymentRepository = paymentRepository;
         this.refundRepository = refundRepository;
         this.reservationPort = reservationPort;
         this.pgClient = pgClient;
         this.tx = paymentTransactionTemplate;
         this.clock = clock;
+        this.events = events;
     }
 
     // ========================================
@@ -237,6 +243,8 @@ public class PaymentService {
         LocalDateTime approvedAt = result.approvedAt() != null ? result.approvedAt() : now();
         p.markPaid(result.method(), approvedAt);
         paymentRepository.saveAndFlush(p);
+        // 커밋 후 🔔 "결제 완료" 알림
+        events.publishEvent(ReservationEvent.confirmed(p.getReservationId(), p.getAmount()));
         return new Completion(toResponse(p));
     }
 

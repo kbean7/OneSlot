@@ -1,5 +1,8 @@
 package com.reservation.payment.service;
 
+import com.reservation.notification.event.ReservationEvent;
+import org.springframework.context.ApplicationEventPublisher;
+
 import com.reservation.payment.dto.PaymentDtos.CancelResponse;
 import com.reservation.payment.dto.PaymentDtos.RefundQuoteResponse;
 import com.reservation.payment.entity.Payment;
@@ -44,19 +47,22 @@ public class RefundService {
     private final PgClient pgClient;
     private final RefundPolicy refundPolicy;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
 
     public RefundService(PaymentRepository paymentRepository,
                          RefundRepository refundRepository,
                          ReservationPort reservationPort,
                          PgClient pgClient,
                          RefundPolicy refundPolicy,
-                         Clock clock) {
+                         Clock clock,
+                         ApplicationEventPublisher events) {
         this.paymentRepository = paymentRepository;
         this.refundRepository = refundRepository;
         this.reservationPort = reservationPort;
         this.pgClient = pgClient;
         this.refundPolicy = refundPolicy;
         this.clock = clock;
+        this.events = events;
     }
 
     /** 예상 환불 금액 (취소 버튼을 눌렀을 때 먼저 보여줌) */
@@ -104,6 +110,7 @@ public class RefundService {
         reservationPort.changeStatus(r.id(), ReservationState.PENDING_PAYMENT, ReservationState.CANCELLED);
         paymentRepository.changeStatusByReservation(
                 r.id(), PaymentStatus.READY, PaymentStatus.CANCELED, LocalDateTime.now(clock));
+        events.publishEvent(ReservationEvent.cancelled(r.id()));   // 자리 풀림 → 빈자리 알림
         return new CancelResponse(r.id(), ReservationState.CANCELLED.name(), 0, 0, null);
     }
 
@@ -134,6 +141,7 @@ public class RefundService {
         PaymentStatus newStatus = q.rate() == 100 ? PaymentStatus.REFUNDED : PaymentStatus.PARTIAL_REFUNDED;
         payment.changeStatus(newStatus);
         reservationPort.changeStatus(r.id(), ReservationState.CONFIRMED, ReservationState.CANCELLED);
+        events.publishEvent(ReservationEvent.refunded(r.id(), q.amount(), q.rate()));   // 🔔 환불 + 빈자리 알림
 
         return new CancelResponse(r.id(), ReservationState.CANCELLED.name(), q.rate(), q.amount(),
                 newStatus.name());
