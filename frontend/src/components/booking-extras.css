@@ -1,0 +1,141 @@
+/* ===== 양가연: 월간 달력 · 시작 시간 · 🔔 알림 ===== */
+
+/* 달력 */
+.oc-cal-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.oc-cal-nav select,
+.oc-cal-nav button {
+  border: 1px solid #e4ebe1; background: #fff; border-radius: 9px; height: 36px;
+  min-width: 36px; color: #4b6353; font-size: 13px; padding: 0 10px;
+}
+.oc-cal-nav strong { font-size: 18px; margin: 0 4px; color: #293b32; }
+.oc-cal-nav .oc-today { font-weight: 800; }
+
+.oc-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; transition: opacity .2s; }
+.oc-grid.is-loading { opacity: .55; }
+.oc-dow { font-size: 12px; font-weight: 800; color: #92a196; text-align: center; padding: 4px 0; }
+.oc-dow.sun { color: #c46b6b; }
+.oc-dow.sat { color: #5b7fb0; }
+
+.oc-day {
+  position: relative; height: 92px; border-radius: 12px; border: 1px solid #e6ede2;
+  padding: 9px 10px; text-align: left; font-size: 13px; color: #293b32; background: #fff;
+  transition: transform .12s, box-shadow .12s;
+}
+.oc-day:not(:disabled):hover { transform: translateY(-2px); box-shadow: 0 6px 16px #2f4a3a1a; }
+.oc-day:disabled { opacity: 1; cursor: default; }
+.oc-n { font-weight: 800; }
+.oc-day.today .oc-n { background: #416f50; color: #fff; border-radius: 8px; padding: 1px 7px; }
+.oc-day.sel { outline: 3px solid #416f50; outline-offset: 1px; }
+.oc-t { position: absolute; left: 10px; bottom: 9px; font-size: 11px; font-weight: 700; }
+.oc-bar { position: absolute; left: 10px; right: 10px; bottom: 28px; height: 6px; border-radius: 6px; background: #ffffffa6; overflow: hidden; }
+.oc-bar i { display: block; height: 100%; border-radius: 6px; }
+.oc-mine {
+  position: absolute; top: 9px; right: 9px; background: #416f50; color: #fff;
+  font-size: 10px; font-weight: 800; border-radius: 10px; padding: 2px 7px;
+}
+.oc-mine.static { position: static; }
+
+.st-FREE { background: #eef6e6; }
+.oc-day.st-FREE .oc-t { color: #4d8260; }
+.oc-day.st-FREE .oc-bar i { background: #8fb987; }
+.st-BUSY { background: #fff4d6; border-color: #f2dfa6; }
+.oc-day.st-BUSY .oc-t { color: #a3740b; }
+.oc-day.st-BUSY .oc-bar i { background: #f0b429; }
+.st-FULL { background: #fbe3e3; border-color: #f0c8c8; }
+.oc-day.st-FULL .oc-t { color: #b55353; }
+.oc-day.st-FULL .oc-bar i { background: #d46a6a; }
+.st-CLOSED { background: #f2f3f1; color: #b4bab5; }
+.oc-day.st-CLOSED .oc-t { color: #aab0ab; }
+.oc-day.st-PAST { background: #fafbf9; color: #c8cec9; }
+
+.oc-legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 14px; font-size: 12px; color: #7d8f81; align-items: center; }
+.oc-legend span { display: flex; align-items: center; gap: 6px; }
+.oc-legend i { width: 14px; height: 14px; border-radius: 4px; display: inline-block; border: 1px solid #e6ede2; }
+
+/* 선택한 날 */
+.oc-daypanel { margin-top: 18px; border: 1px solid #e3ebe0; border-radius: 14px; padding: 18px 20px; background: #fbfdf9; }
+.oc-dp-head h3 { margin: 4px 0 2px; font-size: 16px; }
+.oc-dp-head p { margin: 0 0 10px; font-size: 12px; color: #93a298; }
+.oc-dp-row { display: flex; align-items: center; gap: 14px; padding: 11px 0; border-top: 1px solid #eef2ec; }
+.oc-dp-room { width: 190px; flex-shrink: 0; display: flex; align-items: center; gap: 10px; }
+.oc-dp-room > i { width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0; }
+.oc-dp-room b { display: block; font-size: 14px; }
+.oc-dp-room small { display: block; font-size: 11px; color: #9aab9e; }
+/* 시간은 한 줄에 다 보이게 (칸 너비를 똑같이 나눔) */
+.oc-chips { flex: 1; min-width: 0; display: flex; gap: 5px; flex-wrap: nowrap; align-items: center; }
+.oc-chip {
+  flex: 1 1 0; min-width: 0; text-align: center; white-space: nowrap; overflow: hidden;
+  border: 1px solid #cfe0c6; background: #fff; color: #386747; border-radius: 8px;
+  padding: 7px 0; font-size: 12px; font-weight: 800;
+}
+button.oc-chip:hover { background: #416f50; color: #fff; border-color: #416f50; }
+.oc-chip.bell { background: #fff8dc; border-color: #f2dfa6; color: #8a6a00; }
+button.oc-chip.bell:hover { background: #f0b429; border-color: #f0b429; color: #fff; }
+.oc-bell-mark { font-size: 9px; margin-right: 2px; }
+.oc-chip.off { background: #f4f5f3; border-color: #eceeea; color: #bcc3bd; font-weight: 600; }
+.oc-chip.off.mine { background: #416f50; color: #fff; border-color: #416f50; font-weight: 800; }
+.oc-fullmsg { display: inline-block; margin-top: 3px; font-size: 11px; font-weight: 800; color: #b55353; background: #fbe3e3; border-radius: 6px; padding: 2px 7px; }
+.oc-chip-legend { display: inline-flex; align-items: center; gap: 5px; margin-left: 10px; color: #93a298; }
+.oc-chip-legend i { width: 11px; height: 11px; border-radius: 3px; display: inline-block; margin-left: 6px; border: 1px solid #cfe0c6; background: #fff; }
+.oc-chip-legend i.bell { background: #fff8dc; border-color: #f2dfa6; }
+.oc-chip-legend i.mine { background: #416f50; border-color: #416f50; }
+.oc-chip-legend i.off { background: #f4f5f3; border-color: #eceeea; }
+.oc-closed, .oc-muted { font-size: 12px; color: #a5b1a8; }
+
+/* 예약 창: 금액 */
+.oc-price {
+  display: flex; justify-content: space-between; align-items: center; margin-top: 10px;
+  padding: 12px 14px; border-radius: 11px; background: #f4f9f0; border: 1px solid #dfeadb; font-size: 13px;
+}
+.oc-price strong { font-size: 17px; color: #2f523b; }
+.oc-price small { display: block; color: #8a9c8e; font-size: 11px; margin-top: 2px; }
+
+/* 🔔 알림 */
+.oc-bell { position: relative; }
+.oc-bell-btn { position: relative; font-size: 14px; }
+.oc-badge {
+  position: absolute; top: -6px; right: -7px; min-width: 18px; height: 18px; padding: 0 5px;
+  border-radius: 9px; background: #d9534f; color: #fff; font-size: 10px; font-weight: 800;
+  line-height: 18px; text-align: center; border: 2px solid #fff;
+}
+.oc-bell-panel {
+  position: absolute; right: 0; top: 42px; width: 360px; max-height: 470px; overflow: hidden;
+  display: flex; flex-direction: column; background: #fff; border: 1px solid #e3ebe0;
+  border-radius: 14px; box-shadow: 0 16px 40px #253c2a30; z-index: 130;
+}
+.oc-bell-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid #eef2ec; }
+.oc-tabs { display: flex; gap: 4px; }
+.oc-tabs button { border: none; background: transparent; padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 800; color: #93a298; }
+.oc-tabs button.on { background: #eef6e6; color: #416f50; }
+.oc-link { border: none; background: transparent; color: #54815e; font-size: 12px; font-weight: 800; }
+.oc-bell-list { list-style: none; margin: 0; padding: 4px; overflow-y: auto; }
+.oc-empty { padding: 26px 14px; text-align: center; color: #a5b1a8; font-size: 12px; line-height: 1.7; }
+.oc-noti {
+  width: 100%; display: flex; gap: 10px; text-align: left; border: none; background: transparent;
+  padding: 10px; border-radius: 10px; color: #293b32;
+}
+.oc-noti:hover { background: #f6faf3; }
+.oc-noti.unread { background: #f1f8ec; }
+.oc-noti-icon {
+  width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0; display: grid; place-items: center;
+  background: #eef6e6; color: #416f50; font-weight: 800; font-size: 13px;
+}
+.t-SLOT_OPENED .oc-noti-icon { background: #fff4d6; }
+.t-REFUNDED .oc-noti-icon, .t-EXPIRED .oc-noti-icon { background: #f4f5f3; color: #7d8f81; }
+.oc-noti-body { display: flex; flex-direction: column; gap: 2px; font-size: 12px; min-width: 0; }
+.oc-noti-body b { font-size: 13px; }
+.oc-noti-body small { color: #a5b1a8; font-size: 11px; }
+.oc-noti.unread .oc-noti-body b::after { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 3px; background: #d9534f; margin-left: 6px; vertical-align: middle; }
+.oc-wait { display: flex; justify-content: space-between; align-items: center; padding: 10px; border-bottom: 1px solid #f1f4ef; }
+.ws-WAITING { color: #a3740b !important; font-weight: 800; }
+.ws-NOTIFIED { color: #4d8260 !important; font-weight: 800; }
+
+@media (max-width: 900px) {
+  .oc-day { height: 70px; padding: 6px; }
+  .oc-t { display: none; }
+  .oc-dp-row { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .oc-chips { flex-wrap: wrap; width: 100%; }
+  .oc-chip { flex: 0 0 auto; padding: 7px 10px; }
+  .oc-bell-panel { width: min(360px, 92vw); }
+}
+
