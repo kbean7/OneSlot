@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { loadTossPayments, ANONYMOUS } from "@tosspayments/tosspayments-sdk";
 import "./App.css";
+import { authHeader } from "./lib/api.js";
+import PopularSpaces from "./pages/PopularSpaces.jsx";
+import SpaceSearch from "./pages/SpaceSearch.jsx";
+import AdminSpaces from "./pages/admin/AdminSpaces.jsx";
 
-const OPEN = 9 * 60;
-const CLOSE = 21 * 60;
 const STEP = 10;
-// 현재 백엔드는 로그인 연동 전 단계: 개발용 사용자 ID 1
-const DEMO_USER_ID = 1;
-// 서버에서 조회해 볼 공간 ID (응답이 오는 공간만 예약 가능으로 표시)
-const SPACE_IDS = [1, 2, 3, 4];
 
+// ========================================
+// 결제 (토스페이먼츠 결제창, 담당: 양가연)
+// ========================================
 // 토스페이먼츠 클라이언트 키 (frontend/.env.local 의 VITE_TOSS_CLIENT_KEY)
 // 개발자센터 > API 키 > "API 개별 연동 키" 의 클라이언트 키 (test_ck_ 로 시작)
 const TOSS_CLIENT_KEY = import.meta.env.VITE_TOSS_CLIENT_KEY;
@@ -26,30 +27,23 @@ async function api(path, options = {}) {
   try {
     response = await fetch(`/api${path}`, {
       ...options,
-      headers: { "Content-Type": "application/json", ...options.headers },
+      headers: { "Content-Type": "application/json", ...authHeader(), ...options.headers },
     });
   } catch {
     throw new Error("Spring Boot 서버에 연결할 수 없습니다. 8080 포트를 확인하세요.");
   }
   if (!response.ok) {
-    // 서버가 보낸 오류 메시지가 있으면 그대로 보여준다 (결제·환불 오류 안내용)
-    let serverMessage = "";
-    try {
-      const body = await response.json();
-      serverMessage = body?.message || "";
-    } catch {
-      // 본문이 JSON이 아닌 경우
-    }
-    if (serverMessage && !/^(Bad Request|Not Found|Conflict|Forbidden)$/.test(serverMessage)) {
-      throw new Error(serverMessage);
-    }
     const messages = {
       400: "예약 날짜와 시간을 다시 확인해 주세요.",
       403: "본인의 예약만 변경하거나 취소할 수 있습니다.",
       404: "해당 공간 또는 예약을 찾을 수 없습니다.",
       409: "이미 예약된 시간이거나 다른 예약과 충돌했습니다.",
     };
-    throw new Error(messages[response.status] || `서버 요청 실패 (HTTP ${response.status})`);
+    const body = await response.json().catch(() => null);
+    if (response.status === 401) localStorage.removeItem("accessToken");
+    const error = new Error(body?.message || messages[response.status] || `서버 요청 실패 (HTTP ${response.status})`);
+    error.status = response.status;
+    throw error;
   }
   if (response.status === 204) return null;
   return response.json();
@@ -80,14 +74,14 @@ function fromServerReservation(r) {
 }
 function combineBusySlots(slots, roomId, day, mine) {
   const sorted = [...(slots || [])]
-    .map(slot => ({ start: minutesFromClock(slot.start), end: minutesFromClock(slot.end) }))
+    .map(slot => ({start: minutesFromClock(slot.start), end: minutesFromClock(slot.end)}))
     .filter(slot => !mine.some(b => b.roomId === roomId && b.day === day && isOccupied(b) && overlaps(slot, b)))
     .sort((a, b) => a.start - b.start);
   const merged = [];
   for (const slot of sorted) {
     const last = merged[merged.length - 1];
     if (last && last.end >= slot.start) last.end = Math.max(last.end, slot.end);
-    else merged.push({ ...slot });
+    else merged.push({...slot});
   }
   return merged.map((r, i) => ({
     id: `occupied-${roomId}-${day}-${i}`, roomId, day,
@@ -95,48 +89,37 @@ function combineBusySlots(slots, roomId, day, mine) {
   }));
 }
 
-const ROOMS = [
-  {
-    id: 1,
-    name: "회의실 A",
-    location: "본관 3층",
-    capacity: 6,
-    type: "회의실",
-    color: "#8fb987",
-    description: "팀 회의와 소규모 미팅에 적합한 공간",
-    features: ["모니터", "화이트보드", "Wi-Fi"],
-  },
-  {
-    id: 2,
-    name: "크리에이티브 라운지",
-    location: "신관 5층",
-    capacity: 12,
-    type: "라운지",
-    color: "#a1c9b8",
-    description: "워크숍과 자유로운 아이디어 회의를 위한 공간",
-    features: ["프로젝터", "소파", "Wi-Fi"],
-  },
-  {
-    id: 3,
-    name: "미팅룸 B",
-    location: "본관 2층",
-    capacity: 4,
-    type: "회의실",
-    color: "#bdc59a",
-    description: "인터뷰 및 집중 회의에 알맞은 공간",
-    features: ["모니터", "Wi-Fi"],
-  },
-  {
-    id: 4,
-    name: "컨퍼런스 홀",
-    location: "본관 1층",
-    capacity: 24,
-    type: "행사장",
-    color: "#d6bea5",
-    description: "세미나와 발표를 진행할 수 있는 넓은 공간",
-    features: ["대형 스크린", "음향", "프로젝터"],
-  },
-];
+const SPACE_COLORS = ["#8fb987", "#a1c9b8", "#bdc59a", "#d6bea5"];
+
+async function loadSpaces() {
+  const first = await api("/spaces?page=0&size=50");
+  const pages = await Promise.all(
+    Array.from({ length: Math.max(0, first.totalPages - 1) }, (_, i) =>
+      api(`/spaces?page=${i + 1}&size=50`)
+    )
+  );
+  const rooms = [first, ...pages].flatMap(p => p.content).map((space, i) => ({
+    ...space,
+    id: Number(space.id),
+    color: SPACE_COLORS[i % SPACE_COLORS.length],
+  }));
+  return { rooms, total: first.totalElements };
+}
+
+function getRoomHours(hours, roomId) {
+  const h = hours[roomId];
+  if (!h || h.closed) return null;
+  const open = minutesFromClock(h.openTime);
+  const close = minutesFromClock(h.closeTime);
+  return Number.isFinite(open) && Number.isFinite(close) && close > open
+    ? { open, close } : null;
+}
+
+function roomLabel(rooms, id) {
+  return rooms.find(r => r.id === id) ?? {
+    id, name: `공간 #${id} (현재 목록에 없음)`, color: "#a1c9b8"
+  };
+}
 
 const MENU = [
   { id: "home", icon: "⌂", label: "대시보드" },
@@ -187,10 +170,6 @@ const overlaps = (a, b) =>
 const isFuture = (day, start) =>
   new Date(`${day}T${toTime(start)}:00`).getTime() > Date.now();
 
-const OPTIONS = Array.from(
-  { length: (CLOSE - OPEN) / STEP + 1 },
-  (_, i) => OPEN + i * STEP
-);
 
 const tomorrow = addDays(toDate(new Date()), 1);
 
@@ -200,7 +179,7 @@ function RoomIcon({ room }) {
       className="room-icon"
       style={{ backgroundColor: room.color }}
     >
-      {room.id === 4 ? "▥" : "▦"}
+      {"▦"}
     </div>
   );
 }
@@ -210,7 +189,15 @@ function ReservationTimeline({
   bookings,
   day,
   onSelect,
+  hours,
+  timelineOpen,
+  timelineClose,
+  ready,
 }) {
+  const OPEN = timelineOpen;
+  const CLOSE = timelineClose;
+  const window = getRoomHours(hours, room.id);
+  const shade = (from, to) => ({ position: "absolute", top: 0, bottom: 0, left: `${(from - OPEN) / (CLOSE - OPEN) * 100}%`, width: `${(to - from) / (CLOSE - OPEN) * 100}%`, background: "rgba(100,100,100,.22)", pointerEvents: "none" });
   const items = bookings.filter(
     (b) =>
       b.roomId === room.id &&
@@ -231,7 +218,7 @@ function ReservationTimeline({
         (ratio * (CLOSE - OPEN)) / STEP
       ) * STEP;
 
-    onSelect(room.id, start);
+    if (ready && window && start >= window.open && start + STEP <= window.close && isFuture(day, start) && !items.some(b => overlaps({ start, end: start + STEP }, b))) onSelect(room.id, start);
   };
 
   return (
@@ -251,15 +238,20 @@ function ReservationTimeline({
         onClick={handleClick}
         title="빈 시간대를 클릭하여 예약"
       >
-        {Array.from({ length: 13 }, (_, i) => (
+        {Array.from({ length: (CLOSE - OPEN) / 60 + 1 }, (_, i) => (
           <span
             key={i}
             className="timeline-line"
-            style={{ left: `${(i / 12) * 100}%` }}
+            style={{ left: `${(i / ((CLOSE - OPEN) / 60)) * 100}%` }}
           />
         ))}
 
-        {items.map((item) => (
+        {!ready || !window ? <div style={shade(OPEN, CLOSE)} /> : <>
+          {window.open > OPEN && <div style={shade(OPEN, window.open)} />}
+          {window.close < CLOSE && <div style={shade(window.close, CLOSE)} />}
+          {day === toDate(new Date()) && <div style={shade(OPEN, Math.max(OPEN, Math.min(CLOSE, new Date().getHours() * 60 + new Date().getMinutes())))} />}
+        </>}
+        {items.filter(item => item.end > OPEN && item.start < CLOSE).map((item) => (
           <div
             key={item.id}
             className={
@@ -268,12 +260,14 @@ function ReservationTimeline({
                 : "timeline-block busy-block"
             }
             style={{
-              left: `${((item.start - OPEN) / (CLOSE - OPEN)) * 100
-                }%`,
-              width: `${((item.end - item.start) /
+              left: `${
+                ((Math.max(item.start, OPEN) - OPEN) / (CLOSE - OPEN)) * 100
+              }%`,
+              width: `${
+                ((Math.min(item.end, CLOSE) - Math.max(item.start, OPEN)) /
                   (CLOSE - OPEN)) *
                 100
-                }%`,
+              }%`,
             }}
             title={`${toTime(item.start)} ~ ${toTime(item.end)}`}
           />
@@ -282,6 +276,7 @@ function ReservationTimeline({
 
       <button
         className="small-outline"
+        disabled={!ready || !window}
         onClick={() => onSelect(room.id)}
       >
         예약
@@ -290,11 +285,13 @@ function ReservationTimeline({
   );
 }
 
-export default function App() {
+export default function App({ user, onLogout }) {
   // 토스 결제창에서 돌아온 경우 바로 "나의 예약" 화면을 보여준다
   const [page, setPage] = useState(() =>
-    [PAY_SUCCESS_PATH, PAY_FAIL_PATH].includes(window.location.pathname) ? "mine" : "booking"
+    [PAY_SUCCESS_PATH, PAY_FAIL_PATH].includes(window.location.pathname) ? "mine" : "home"
   );
+  // 메인 인기 공간에서 누른 공간을 공간 검색 화면의 상세로 바로 열기
+  const [spaceFocus, setSpaceFocus] = useState({ id: null, n: 0 });
   const [day, setDay] = useState(tomorrow);
   const [bookings, setBookings] = useState([]);
   const [myServerBookings, setMyServerBookings] = useState([]);
@@ -302,17 +299,19 @@ export default function App() {
   const [apiReady, setApiReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [roomId, setRoomId] = useState(1);
+  const [roomId, setRoomId] = useState(null);
+  const [rooms, setRooms] = useState([]);
+  const [spaceTotal, setSpaceTotal] = useState(null);
+  const [hours, setHours] = useState({});
+  const [loadedKey, setLoadedKey] = useState(null);
   const [start, setStart] = useState(610);
   const [end, setEnd] = useState(670);
   const [purpose, setPurpose] = useState("팀 회의");
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("전체");
   const [modalOpen, setModalOpen] = useState(false);
   const [editingBooking, setEditingBooking] = useState(null);
   const [cancelTarget, setCancelTarget] = useState(null);
   const [notice, setNotice] = useState("");
-  const [connectedSpaceIds, setConnectedSpaceIds] = useState([1]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [payingId, setPayingId] = useState(null);
   const [refundQuote, setRefundQuote] = useState(null);
@@ -324,44 +323,50 @@ export default function App() {
     setApiReady(false);
     async function loadFromBackend() {
       try {
-        const raw = await api(`/reservations/users/${DEMO_USER_ID}`);
+        const [raw, spaces] = await Promise.all([api("/reservations/me"), loadSpaces()]);
+        if (!live) return;
+        setRooms(spaces.rooms);
+        setSpaceTotal(spaces.total);
+        setRoomId(prev => spaces.rooms.some(r => r.id === prev) ? prev : (modalOpen && prev != null ? prev : (spaces.rooms[0]?.id ?? null)));
         const list = Array.isArray(raw) ? raw : raw.reservations ?? raw.items ?? [];
         const mine = list.map(fromServerReservation);
-        // 공간마다 따로 조회: DB에 없는 공간은 건너뛰고, 응답이 온 공간만 예약 가능
-        const results = await Promise.allSettled(
-          SPACE_IDS.map(id => api(`/reservations/spaces/${id}/availability?date=${day}`))
-        );
-        const connected = SPACE_IDS.filter((id, index) => results[index].status === "fulfilled");
-        if (connected.length === 0) {
-          throw results[0].reason ?? new Error("예약 가능한 공간이 없습니다.");
-        }
-        const busy = results.flatMap((result, index) =>
-          result.status === "fulfilled"
-            ? combineBusySlots(result.value.reservedSlots, SPACE_IDS[index], day, mine)
-            : []
+        setMyServerBookings(mine);
+        const results = await Promise.all(spaces.rooms.map(async r => {
+          const [availability, h] = await Promise.all([
+            api(`/reservations/spaces/${r.id}/availability?date=${day}`),
+            api(`/spaces/${r.id}/hours?date=${day}`)
+          ]);
+          return { id: r.id, availability, h };
+        }));
+        const busy = results.flatMap(({id, availability}) =>
+          combineBusySlots(availability.reservedSlots, id, day, mine)
         );
         if (!live) return;
-        setConnectedSpaceIds(connected);
         setMyServerBookings(mine);
         setBookings([...mine, ...busy]);
+        setHours(Object.fromEntries(results.map(r => [r.id, r.h])));
+        setLoadedKey(`${day}:${syncVersion}:${page}`);
         setApiReady(true);
       } catch (error) {
         if (!live) return;
         setBookings([]);
+        setHours({});
+        setLoadedKey(null);
         setApiReady(false);
         setNotice(error.message + " 예약 기능을 사용할 수 없습니다.");
+        if (error.status === 401) onLogout?.();
       } finally {
         if (live) setLoading(false);
       }
     }
     loadFromBackend();
-    return () => { live = false; };
-  }, [day, syncVersion]);
+    return () => {live = false;};
+  }, [day, syncVersion, user?.id, page]);
 
   const refreshBookings = () => setSyncVersion(n => n + 1);
 
   // ========================================
-  // 결제 (토스페이먼츠 결제창)
+  // 결제 (토스페이먼츠 결제창, 담당: 양가연)
   // ========================================
 
   // 토스 결제창에서 돌아왔을 때: 성공이면 서버에 승인 요청, 실패면 사유 안내
@@ -394,15 +399,16 @@ export default function App() {
     }
 
     queueMicrotask(() => setNotice("결제를 승인하는 중입니다..."));
+    // 사용자는 로그인 토큰으로 서버가 확인 (userId를 보내지 않음)
     api("/payments/confirm", {
       method: "POST",
-      body: JSON.stringify({ paymentKey, orderId, amount, userId: DEMO_USER_ID }),
+      body: JSON.stringify({ paymentKey, orderId, amount }),
     })
       .then((res) => {
         setNotice(`결제가 완료되어 예약이 확정되었습니다. (${won(res.amount)})`);
       })
       .catch((error) => setNotice(error.message))
-      .finally(() => refreshBookings());
+      .finally(() => setSyncVersion(n => n + 1));
   }, []);
 
   // 나의 예약 화면에서 결제 남은 시간을 1초마다 갱신
@@ -415,7 +421,7 @@ export default function App() {
   const startPayment = async (booking) => {
     if (payingId) return;
     if (!TOSS_CLIENT_KEY) {
-      showMessage("토스 클라이언트 키가 없습니다. frontend/.env.local 에 VITE_TOSS_CLIENT_KEY를 넣고 npm run dev를 다시 실행하세요.");
+      setNotice("토스 클라이언트 키가 없습니다. frontend/.env.local 에 VITE_TOSS_CLIENT_KEY를 넣고 npm run dev를 다시 실행하세요.");
       return;
     }
     setPayingId(booking.id);
@@ -423,7 +429,7 @@ export default function App() {
       // 1) 서버에서 주문번호·금액 발급 (금액은 서버가 계산한 값만 사용)
       const ready = await api("/payments", {
         method: "POST",
-        body: JSON.stringify({ reservationId: booking.id, userId: DEMO_USER_ID }),
+        body: JSON.stringify({ reservationId: booking.id }),
       });
 
       // 2) 토스 결제창 열기 → 끝나면 successUrl / failUrl 로 이동
@@ -439,10 +445,11 @@ export default function App() {
       });
     } catch (error) {
       if (error?.code === "USER_CANCEL") {
-        showMessage("결제창을 닫았습니다. 결제 마감 전까지 다시 결제할 수 있어요.");
+        setNotice("결제창을 닫았습니다. 결제 마감 전까지 다시 결제할 수 있어요.");
       } else {
         console.error("토스 결제 오류", error?.code, error);
-        showMessage(`[${error?.code ?? "코드없음"}] ${error?.message || "결제를 시작하지 못했습니다."}`);
+        setNotice(`${error?.code ? `[${error.code}] ` : ""}${error?.message || "결제를 시작하지 못했습니다."}`);
+        if (error?.status === 401) onLogout?.();
       }
       refreshBookings();
     } finally {
@@ -456,20 +463,32 @@ export default function App() {
     setRefundQuote(null);
     if (booking.status !== "CONFIRMED") return;
     try {
-      const quote = await api(
-        `/payments/reservations/${booking.id}/refund-quote?userId=${DEMO_USER_ID}`
-      );
+      const quote = await api(`/payments/reservations/${booking.id}/refund-quote`);
       setRefundQuote(quote);
     } catch (error) {
       setRefundQuote({ error: error.message });
     }
   };
 
-  const room = ROOMS.find((r) => r.id === roomId);
+  const room = rooms.find(r => r.id === roomId);
+  const ready = apiReady && !loading && loadedKey === `${day}:${syncVersion}:${page}`;
+  const selectedHours = ready ? getRoomHours(hours, roomId) : null;
+  const OPTIONS = selectedHours
+    ? Array.from({length: Math.floor((selectedHours.close - selectedHours.open) / STEP) + 1}, (_, i) => selectedHours.open + i * STEP)
+    : [];
+  const windows = (ready ? rooms : []).map(r => getRoomHours(hours, r.id)).filter(Boolean);
+  const timelineOpen = windows.length ? Math.floor(Math.min(...windows.map(w => w.open)) / 60) * 60 : 9 * 60;
+  const timelineClose = windows.length ? Math.ceil(Math.max(...windows.map(w => w.close)) / 60) * 60 : 21 * 60;
+  useEffect(() => {
+    if (!modalOpen || !selectedHours) return;
+    const first = Math.max(selectedHours.open, day === toDate(new Date()) ? Math.ceil((new Date().getHours() * 60 + new Date().getMinutes() + 1) / STEP) * STEP : selectedHours.open);
+    const last = selectedHours.close - STEP;
+    if (first > last) return;
+    setStart(prev => Math.max(first, Math.min(last, prev)));
+    setEnd(prev => Math.min(selectedHours.close, Math.max(Math.max(first, Math.min(last, start)) + STEP, prev)));
+  }, [modalOpen, roomId, day, ready, selectedHours?.open, selectedHours?.close]);
 
-  const activeBookings = bookings.filter(
-    isOccupied
-  );
+  const activeBookings = ready ? bookings.filter(isOccupied) : [];
 
   const myBookings = useMemo(
     () =>
@@ -489,21 +508,19 @@ export default function App() {
     (b) => b.status === "CANCELLED" || b.status === "EXPIRED"
   );
 
-  const visibleRooms = ROOMS.filter((r) => {
+  const visibleRooms = rooms.filter((r) => {
     const matchesSearch =
       `${r.name} ${r.location}`
         .toLowerCase()
         .includes(search.toLowerCase());
 
-    const matchesFilter =
-      filter === "전체" || r.type === filter;
-
-    return matchesSearch && matchesFilter;
+    return matchesSearch;
   });
 
   const validRange =
-    start >= OPEN &&
-    end <= CLOSE &&
+    !!selectedHours &&
+    start >= selectedHours.open &&
+    end <= selectedHours.close &&
     start < end &&
     start % STEP === 0 &&
     end % STEP === 0;
@@ -521,10 +538,9 @@ export default function App() {
     validRange &&
     isFuture(day, start) &&
     !conflict &&
-    apiReady &&
-    !loading &&
+    ready &&
     !saving &&
-    connectedSpaceIds.includes(roomId);
+    !!room;
 
   const todayBookings = activeBookings.filter(
     (b) => b.day === day
@@ -545,24 +561,16 @@ export default function App() {
     nextRoomId = roomId,
     nextStart = null
   ) => {
-    const selectedRoom = Number(nextRoomId);
-    if (!connectedSpaceIds.includes(selectedRoom)) {
-      showMessage("이 공간은 아직 서버에 등록되지 않았습니다. 백엔드를 다시 실행하면 시연용 공간 4개가 자동 등록됩니다.");
+    const selectedRoom = Number(nextRoomId ?? rooms[0]?.id);
+    if (!rooms.some(r => r.id === selectedRoom)) {
+      showMessage("예약할 수 있는 공간을 먼저 확인해 주세요.");
       return;
     }
-    let selectedStart =
-      nextStart === null ? 610 : nextStart;
-
-    selectedStart = Math.max(
-      OPEN,
-      Math.min(CLOSE - STEP, selectedStart)
-    );
-
+    const window = getRoomHours(hours, selectedRoom);
+    const selectedStart = nextStart ?? window?.open ?? 540;
     setRoomId(selectedRoom);
     setStart(selectedStart);
-    setEnd(
-      Math.min(CLOSE, selectedStart + 60)
-    );
+    setEnd(Math.min(window?.close ?? selectedStart + 60, selectedStart + 60));
     setPurpose("팀 회의");
     setEditingBooking(null);
     refreshBookings();
@@ -572,6 +580,10 @@ export default function App() {
   const openEditReservation = (booking) => {
     if (booking.status !== "PENDING_PAYMENT") {
       showMessage("현재 상태에서는 예약을 변경할 수 없습니다.");
+      return;
+    }
+    if (!rooms.some(r => r.id === booking.roomId)) {
+      showMessage("현재 운영 중이지 않은 공간의 예약은 변경할 수 없습니다.");
       return;
     }
     setEditingBooking(booking);
@@ -594,7 +606,6 @@ export default function App() {
         await api(`/reservations/${editingBooking.id}`, {
           method: "PATCH",
           body: JSON.stringify({
-            userId: DEMO_USER_ID,
             startAt: `${day}T${toTime(start)}:00`,
             endAt: `${day}T${toTime(end)}:00`,
           }),
@@ -603,7 +614,6 @@ export default function App() {
         await api("/reservations", {
           method: "POST",
           body: JSON.stringify({
-            userId: DEMO_USER_ID,
             spaceId: roomId,
             startAt: `${day}T${toTime(start)}:00`,
             endAt: `${day}T${toTime(end)}:00`,
@@ -615,10 +625,11 @@ export default function App() {
       setEditingBooking(null);
       setPage("mine");
       refreshBookings();
-      showMessage(`${room.name} ${toTime(start)}~${toTime(end)} ${wasEditing ? "예약 변경" : "예약 생성"}이 저장되었습니다. 10분 안에 "결제하기"를 눌러 결제해 주세요.`);
+      showMessage(`${room.name} ${toTime(start)}~${toTime(end)} ${wasEditing ? "예약 변경" : "예약 생성"}이 서버에 저장되었습니다.`);
     } catch (error) {
       refreshBookings();
       showMessage(error.message);
+      if (error.status === 401) onLogout?.();
     } finally {
       setSaving(false);
     }
@@ -631,7 +642,7 @@ export default function App() {
       // 결제 전·후 모두 결제 쪽 취소 API 사용 (결제 완료 예약은 환불까지 처리)
       const res = await api(`/payments/reservations/${cancelTarget.id}/cancel`, {
         method: "POST",
-        body: JSON.stringify({ userId: DEMO_USER_ID, reason: "고객 요청 취소" }),
+        body: JSON.stringify({ reason: "고객 요청 취소" }),
       });
       setCancelTarget(null);
       setRefundQuote(null);
@@ -643,6 +654,7 @@ export default function App() {
       );
     } catch (error) {
       showMessage(error.message);
+      if (error.status === 401) onLogout?.();
     } finally {
       setSaving(false);
     }
@@ -652,11 +664,14 @@ export default function App() {
     todayBookings
       .filter((b) => b.roomId === targetRoomId)
       .reduce(
-        (sum, b) => sum + b.end - b.start,
+        (sum, b) => {
+          const window = getRoomHours(hours, targetRoomId);
+          return sum + (window ? Math.max(0, Math.min(b.end, window.close) - Math.max(b.start, window.open)) : 0);
+        },
         0
       );
 
-  const resetDemo = () => {
+  const refreshServerData = () => {
     refreshBookings();
     showMessage("서버 예약 정보를 다시 불러왔습니다. 실제 예약은 삭제되지 않습니다.");
   };
@@ -668,6 +683,33 @@ export default function App() {
     mine: "나의 예약",
     stats: "이용 현황",
     settings: "설정",
+    admin: "공간 관리",
+  };
+
+  const isAdmin = user?.role === "ADMIN";
+  const menus = isAdmin ? [...MENU, { id: "admin", icon: "⚒", label: "공간 관리" }] : MENU;
+
+  const openSpace = (spaceId) => {
+    setSpaceFocus((f) => ({ id: spaceId, n: f.n + 1 }));
+    goPage("spaces");
+  };
+
+  const browseSpaces = () => {
+    setSpaceFocus((f) => ({ id: null, n: f.n + 1 }));
+    goPage("spaces");
+  };
+
+  // 공간 상세의 "예약하기" → 선택 공간과 날짜를 예약 화면으로 전달
+  const reserveSpace = (space, selectedDay) => {
+    if (selectedDay) setDay(selectedDay);
+    goPage("booking");
+    const id = Number(space.id);
+    setRoomId(id);
+    setStart(540);
+    setEnd(600);
+    setEditingBooking(null);
+    setModalOpen(true);
+    refreshBookings();
   };
 
   return (
@@ -699,13 +741,13 @@ export default function App() {
         </div>
 
         <nav className="sidebar-menu">
-          {MENU.map((menu) => (
+          {menus.map((menu) => (
             <button
               key={menu.id}
               className={
                 page === menu.id ? "active" : ""
               }
-              onClick={() => goPage(menu.id)}
+              onClick={() => (menu.id === "spaces" ? browseSpaces() : goPage(menu.id))}
             >
               <span className="menu-icon">
                 {menu.icon}
@@ -742,11 +784,14 @@ export default function App() {
           </div>
 
           <div className="profile">
-            <span className="profile-avatar">ON</span>
+            <span className="profile-avatar">{user?.name?.slice(0, 1) ?? "ON"}</span>
             <div>
-              <strong>OneSlot 사용자</strong>
-              <small>체험용 계정</small>
+              <strong>{user?.name ?? "OneSlot 사용자"}</strong>
+              <small>{isAdmin ? "관리자" : user?.loginId}</small>
             </div>
+            <button className="os-logout" onClick={onLogout}>
+              로그아웃
+            </button>
           </div>
         </div>
       </aside>
@@ -762,7 +807,7 @@ export default function App() {
 
           <div className="topbar-right">
             <span className="demo-badge">
-              ● API 연결 모드 · 사용자 1
+              ● {user?.name ?? "사용자"} 님{isAdmin ? " · 관리자" : ""}
             </span>
 
             <button
@@ -775,14 +820,14 @@ export default function App() {
               ?
             </button>
 
-            <span className="top-avatar">ON</span>
+            <span className="top-avatar">{user?.name?.slice(0, 1) ?? "ON"}</span>
           </div>
         </header>
 
         <main className="main-content">
 
 
-          {!apiReady && (
+          {!ready && (
             <div className="help-banner">
               <strong>{loading ? "서버 예약 데이터 불러오는 중" : "서버 연결 확인 필요"}</strong>
               <span>Spring Boot(8080) 실행 및 Vite /api 프록시를 확인하세요. 연결 전에는 예약할 수 없습니다.</span>
@@ -799,343 +844,347 @@ export default function App() {
                 {page === "booking"
                   ? "원하는 공간과 이용 시간을 직접 선택해 보세요."
                   : page === "mine"
-                    ? "예약 내역을 확인하고 취소할 수 있습니다."
-                    : "효율적인 공간 이용을 위한 OneSlot 서비스"}
+                  ? "예약 내역을 확인하고 취소할 수 있습니다."
+                  : page === "spaces"
+                  ? "날짜·시간·인원·지역으로 예약 가능한 공간을 찾아보세요."
+                  : page === "admin"
+                  ? "공간 정보, 운영 시간, 사진을 관리합니다."
+                  : "효율적인 공간 이용을 위한 OneSlot 서비스"}
               </p>
             </div>
 
-            <button
-              className="primary-button"
-              onClick={() => {
-                goPage("booking");
-                openReservation();
-              }}
-            >
-              + 새 예약
-            </button>
+            {page !== "admin" && (
+              <button
+                className="primary-button"
+                onClick={() => {
+                  goPage("booking");
+                  openReservation();
+                }}
+              >
+                + 새 예약
+              </button>
+            )}
           </div>
 
           {/* 홈 */}
           {(page === "home" ||
             page === "booking") && (
-              <>
-                <section className="hero-card">
-                  <div className="hero-text">
-                    <span className="hero-tag">
-                      SMART SPACE BOOKING
-                    </span>
-                    <h2>
-                      공간은 자유롭게,
-                      <br />
-                      시간은 필요한 만큼.
-                    </h2>
-                    <p>
-                      1시간 단위가 아닌 10분 단위로
-                      <br />
-                      시작과 종료 시간을 직접 선택하세요.
-                    </p>
-                    <button
-                      onClick={() =>
-                        openReservation()
-                      }
-                    >
-                      원하는 시간 예약하기 →
-                    </button>
-                  </div>
+            <>
+              <section className="hero-card">
+                <div className="hero-text">
+                  <span className="hero-tag">
+                    SMART SPACE BOOKING
+                  </span>
+                  <h2>
+                    공간은 자유롭게,
+                    <br />
+                    시간은 필요한 만큼.
+                  </h2>
+                  <p>
+                    1시간 단위가 아닌 10분 단위로
+                    <br />
+                    시작과 종료 시간을 직접 선택하세요.
+                  </p>
+                  <button
+                    onClick={() =>
+                      openReservation()
+                    }
+                  >
+                    원하는 시간 예약하기 →
+                  </button>
+                </div>
 
-                  <div className="hero-visual">
-                    <div className="visual-circle" />
-                    <div className="visual-card">
-                      <span>✓ 예약 예시</span>
-                      <strong>
-                        09:00 — 10:10
-                      </strong>
-                      <small>
-                        회의실 A · 1시간 10분
-                      </small>
-                    </div>
-                    <div className="visual-tag">
-                      10분 단위 자유 예약 ✦
-                    </div>
+                <div className="hero-visual">
+                  <div className="visual-circle" />
+                  <div className="visual-card">
+                    <span>✓ 예약 예시</span>
+                    <strong>
+                      09:00 — 10:10
+                    </strong>
+                    <small>
+                      예약 예시 · 1시간 10분
+                    </small>
                   </div>
-                </section>
+                  <div className="visual-tag">
+                    10분 단위 자유 예약 ✦
+                  </div>
+                </div>
+              </section>
 
-                <section className="summary-grid">
-                  <div className="summary-card">
-                    <span className="summary-icon">▦</span>
-                    <div>
-                      <small>운영 중인 공간</small>
-                      <strong>{ROOMS.length}개</strong>
-                    </div>
+              <section className="summary-grid">
+                <div className="summary-card">
+                  <span className="summary-icon">▦</span>
+                  <div>
+                    <small>운영 중인 공간</small>
+                    <strong>{spaceTotal === null ? "—" : `${spaceTotal}개`}</strong>
                   </div>
+                </div>
 
-                  <div className="summary-card">
-                    <span className="summary-icon">▣</span>
-                    <div>
-                      <small>선택 날짜 예약</small>
-                      <strong>
-                        {todayBookings.length}건
-                      </strong>
-                    </div>
+                <div className="summary-card">
+                  <span className="summary-icon">▣</span>
+                  <div>
+                    <small>선택 날짜 예약</small>
+                    <strong>
+                      {todayBookings.length}건
+                    </strong>
                   </div>
+                </div>
 
-                  <div className="summary-card">
-                    <span className="summary-icon">✓</span>
-                    <div>
-                      <small>나의 예약</small>
-                      <strong>
-                        {myBookings.length}건
-                      </strong>
-                    </div>
+                <div className="summary-card">
+                  <span className="summary-icon">✓</span>
+                  <div>
+                    <small>나의 예약</small>
+                    <strong>
+                      {myBookings.length}건
+                    </strong>
                   </div>
-                </section>
-              </>
-            )}
+                </div>
+              </section>
+
+              {/* RSV_UI_002 메인 인기 공간 */}
+              {page === "home" && (
+                <PopularSpaces onOpenSpace={openSpace} onSeeAll={browseSpaces} />
+              )}
+            </>
+          )}
 
           {/* 예약 시간표 */}
           {(page === "home" ||
             page === "booking") && (
-              <section className="content-card">
-                <div className="section-header">
-                  <div>
-                    <span className="eyebrow">
-                      AVAILABILITY
-                    </span>
-                    <h2>공간별 예약 현황</h2>
-                    <p>
-                      초록색은 서버에 저장된 예약 시간입니다.
-                      빈 공간을 클릭하면 예약할 수 있어요.
-                    </p>
-                  </div>
+            <section className="content-card">
+              <div className="section-header">
+                <div>
+                  <span className="eyebrow">
+                    AVAILABILITY
+                  </span>
+                  <h2>공간별 예약 현황</h2>
+                  <p>
+                    초록색은 서버에 저장된 예약 시간입니다.
+                    빈 공간을 클릭하면 예약할 수 있어요.
+                  </p>
+                </div>
 
+                <button
+                  className="text-button"
+                  onClick={() =>
+                    goPage("mine")
+                  }
+                >
+                  나의 예약 보기 →
+                </button>
+              </div>
+
+              <div className="toolbar">
+                <div className="date-controls">
                   <button
-                    className="text-button"
                     onClick={() =>
-                      goPage("mine")
+                      setDay(addDays(day, -1))
                     }
                   >
-                    나의 예약 보기 →
+                    ‹
+                  </button>
+
+                  <input
+                    type="date"
+                    value={day}
+                    min={toDate(new Date())}
+                    onChange={(e) =>
+                      setDay(e.target.value)
+                    }
+                  />
+
+                  <button
+                    onClick={() =>
+                      setDay(addDays(day, 1))
+                    }
+                  >
+                    ›
+                  </button>
+
+                  <button
+                    className="today-btn"
+                    onClick={() =>
+                      setDay(toDate(new Date()))
+                    }
+                  >
+                    오늘
                   </button>
                 </div>
 
-                <div className="toolbar">
-                  <div className="date-controls">
-                    <button
-                      onClick={() =>
-                        setDay(addDays(day, -1))
-                      }
-                    >
-                      ‹
-                    </button>
+                <div className="search-controls">
+                  <input
+                    placeholder="공간 이름 또는 위치 검색"
+                    value={search}
+                    onChange={(e) =>
+                      setSearch(e.target.value)
+                    }
+                  />
 
-                    <input
-                      type="date"
-                      value={day}
-                      min={toDate(new Date())}
-                      onChange={(e) =>
-                        setDay(e.target.value)
-                      }
-                    />
+                </div>
+              </div>
 
-                    <button
-                      onClick={() =>
-                        setDay(addDays(day, 1))
-                      }
-                    >
-                      ›
-                    </button>
+              <div className="timeline-scroll">
+                <div className="timeline-header">
+                  <span>공간 / 시간</span>
 
-                    <button
-                      className="today-btn"
-                      onClick={() =>
-                        setDay(toDate(new Date()))
-                      }
-                    >
-                      오늘
-                    </button>
+                  <div className="timeline-hours">
+                    {Array.from(
+                      { length: (timelineClose - timelineOpen) / 60 + 1 },
+                      (_, i) => (
+                        <span key={i}>
+                          {toTime(timelineOpen + i * 60)}
+                        </span>
+                      )
+                    )}
                   </div>
 
-                  <div className="search-controls">
-                    <input
-                      placeholder="공간 이름 또는 위치 검색"
-                      value={search}
-                      onChange={(e) =>
-                        setSearch(e.target.value)
-                      }
-                    />
-
-                    <select
-                      value={filter}
-                      onChange={(e) =>
-                        setFilter(e.target.value)
-                      }
-                    >
-                      <option value="전체">전체</option>
-                      <option value="회의실">
-                        회의실
-                      </option>
-                      <option value="라운지">
-                        라운지
-                      </option>
-                      <option value="행사장">
-                        행사장
-                      </option>
-                    </select>
-                  </div>
+                  <span />
                 </div>
 
-                <div className="timeline-scroll">
-                  <div className="timeline-header">
-                    <span>공간 / 시간</span>
+                {visibleRooms.map((r) => (
+                  <ReservationTimeline
+                    key={r.id}
+                    room={r}
+                    bookings={activeBookings}
+                    day={day}
+                    onSelect={openReservation}
+                    hours={hours}
+                    timelineOpen={timelineOpen}
+                    timelineClose={timelineClose}
+                    ready={ready}
+                  />
+                ))}
 
-                    <div className="timeline-hours">
-                      {Array.from(
-                        { length: 13 },
-                        (_, i) => (
-                          <span key={i}>
-                            {pad(9 + i)}:00
-                          </span>
-                        )
-                      )}
+                {visibleRooms.length === 0 && (
+                  <div className="empty-message">
+                    검색 결과가 없습니다.
+                  </div>
+                )}
+              </div>
+
+              <div className="timeline-legend">
+                <span>
+                  <i className="legend-dot busy" />
+                  예약 중
+                </span>
+
+                <span>
+                  <i className="legend-dot my" />
+                  내 예약
+                </span>
+
+                <span>
+                  <i className="legend-dot free" />
+                  예약 가능
+                </span>
+
+                <span className="legend-note">
+                  회색: 운영시간 외·지난 시간
+                  · 10분 단위
+                </span>
+              </div>
+            </section>
+          )}
+
+          {/* RSV_UI_005·006 공간 검색·상세 (실제 API) */}
+          {page === "spaces" && (
+            <SpaceSearch
+              key={spaceFocus.n}
+              initialSpaceId={spaceFocus.id}
+              onReserve={reserveSpace}
+            />
+          )}
+
+          {/* RSV_UI_009 관리자 공간 관리 */}
+          {page === "admin" && isAdmin && <AdminSpaces onMessage={showMessage} />}
+
+          {/* 예약 화면용 공간 카드 (예약 파트에서 실제 공간 API로 교체 예정) */}
+          {page === "booking" && (
+            <section className="content-card">
+              <div className="section-header">
+                <div>
+                  <span className="eyebrow">
+                    FIND YOUR SPACE
+                  </span>
+                  <h2>
+                    {page === "spaces"
+                      ? "모든 공간 둘러보기"
+                      : "추천 공간"}
+                  </h2>
+                  <p>
+                    목적에 맞는 공간을 선택하고
+                    원하는 시간을 예약하세요.
+                  </p>
+                </div>
+
+                {page !== "spaces" && (
+                  <button
+                    className="text-button"
+                    onClick={() =>
+                      goPage("spaces")
+                    }
+                  >
+                    전체 보기 →
+                  </button>
+                )}
+              </div>
+
+              <div className="room-grid">
+                {rooms.map((r) => (
+                  <article
+                    className="room-card"
+                    key={r.id}
+                  >
+                    <div
+                      className="room-picture"
+                      style={{
+                        backgroundColor:
+                          r.color,
+                      }}
+                    >
+                      <div className="picture-window" />
+                      <div className="picture-table" />
+                      <div className="picture-chair one" />
+                      <div className="picture-chair two" />
+                      <span className="picture-badge">
+                        공간
+                      </span>
                     </div>
 
-                    <span />
-                  </div>
-
-                  {visibleRooms.map((r) => (
-                    <ReservationTimeline
-                      key={r.id}
-                      room={r}
-                      bookings={bookings}
-                      day={day}
-                      onSelect={openReservation}
-                    />
-                  ))}
-
-                  {visibleRooms.length === 0 && (
-                    <div className="empty-message">
-                      검색 결과가 없습니다.
-                    </div>
-                  )}
-                </div>
-
-                <div className="timeline-legend">
-                  <span>
-                    <i className="legend-dot busy" />
-                    예약 중
-                  </span>
-
-                  <span>
-                    <i className="legend-dot my" />
-                    내 예약
-                  </span>
-
-                  <span>
-                    <i className="legend-dot free" />
-                    예약 가능
-                  </span>
-
-                  <span className="legend-note">
-                    운영 시간 09:00~21:00
-                    · 10분 단위
-                  </span>
-                </div>
-              </section>
-            )}
-
-          {/* 공간 목록 */}
-          {(page === "home" ||
-            page === "booking" ||
-            page === "spaces") && (
-              <section className="content-card">
-                <div className="section-header">
-                  <div>
-                    <span className="eyebrow">
-                      FIND YOUR SPACE
-                    </span>
-                    <h2>
-                      {page === "spaces"
-                        ? "모든 공간 둘러보기"
-                        : "추천 공간"}
-                    </h2>
-                    <p>
-                      목적에 맞는 공간을 선택하고
-                      원하는 시간을 예약하세요.
-                    </p>
-                  </div>
-
-                  {page !== "spaces" && (
-                    <button
-                      className="text-button"
-                      onClick={() =>
-                        goPage("spaces")
-                      }
-                    >
-                      전체 보기 →
-                    </button>
-                  )}
-                </div>
-
-                <div className="room-grid">
-                  {ROOMS.map((r) => (
-                    <article
-                      className="room-card"
-                      key={r.id}
-                    >
-                      <div
-                        className="room-picture"
-                        style={{
-                          backgroundColor:
-                            r.color,
-                        }}
-                      >
-                        <div className="picture-window" />
-                        <div className="picture-table" />
-                        <div className="picture-chair one" />
-                        <div className="picture-chair two" />
-                        <span className="picture-badge">
-                          {r.type}
+                    <div className="room-body">
+                      <div className="room-title-row">
+                        <h3>{r.name}</h3>
+                        <span>
+                          ♙ {r.capacity}명
                         </span>
                       </div>
 
-                      <div className="room-body">
-                        <div className="room-title-row">
-                          <h3>{r.name}</h3>
-                          <span>
-                            ♙ {r.capacity}명
-                          </span>
-                        </div>
+                      <p className="room-location">
+                        ⌖ {r.location}
+                      </p>
 
-                        <p className="room-location">
-                          ⌖ {r.location}
-                        </p>
+                      <p className="room-description">
+                        {r.description}
+                      </p>
 
-                        <p className="room-description">
-                          {r.description}
-                        </p>
+                      {r.pricePerHour != null && (
+                        <div className="feature-list"><span>시간당 {Number(r.pricePerHour).toLocaleString()}원</span></div>
+                      )}
 
-                        <div className="feature-list">
-                          {r.features.map((f) => (
-                            <span key={f}>
-                              {f}
-                            </span>
-                          ))}
-                        </div>
-
-                        <button
-                          onClick={() => {
-                            goPage("booking");
-                            openReservation(r.id);
-                          }}
-                        >
-                          {connectedSpaceIds.includes(r.id) ? "시간 선택하고 예약 →" : "서버 공간 등록 필요"}
-                        </button>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              </section>
-            )}
+                      <button
+                        onClick={() => {
+                          goPage("booking");
+                          openReservation(r.id);
+                        }}
+                      >
+                        시간 선택하고 예약 →
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* 나의 예약 */}
           {page === "mine" && (
@@ -1183,10 +1232,7 @@ export default function App() {
                 <div className="reservation-list">
                   {myBookings.map((b) => {
                     const targetRoom =
-                      ROOMS.find(
-                        (r) =>
-                          r.id === b.roomId
-                      );
+                      roomLabel(rooms, b.roomId);
 
                     return (
                       <div
@@ -1228,8 +1274,8 @@ export default function App() {
                         <span className="status-label">
                           {b.status === "PENDING_PAYMENT" ? "결제 대기"
                             : b.status === "CONFIRMED" ? "예약 확정"
-                              : b.status === "EXPIRED" ? "예약 만료"
-                                : b.status === "COMPLETED" ? "이용 완료" : b.status}
+                            : b.status === "EXPIRED" ? "예약 만료"
+                            : b.status === "COMPLETED" ? "이용 완료" : b.status}
                         </span>
 
                         {b.status === "PENDING_PAYMENT" && (
@@ -1278,10 +1324,7 @@ export default function App() {
                     >
                       <span>
                         {
-                          ROOMS.find(
-                            (r) =>
-                              r.id === b.roomId
-                          )?.name
+                          roomLabel(rooms, b.roomId).name
                         }
                         {" · "}
                         {b.day}
@@ -1324,13 +1367,11 @@ export default function App() {
               </div>
 
               <div className="usage-list">
-                {ROOMS.map((r) => {
+                {rooms.map((r) => {
                   const used =
                     roomUsage(r.id);
-                  const percent = Math.round(
-                    (used / (CLOSE - OPEN)) *
-                    100
-                  );
+                  const window = ready ? getRoomHours(hours, r.id) : null;
+                  const percent = window ? Math.min(100, Math.round(used / (window.close - window.open) * 100)) : 0;
 
                   return (
                     <div
@@ -1376,7 +1417,7 @@ export default function App() {
                   </span>
                   <h2>예약 서비스 설정</h2>
                   <p>
-                    현재 데모 버전의 운영 기준입니다.
+                    공간별 실제 운영 기준입니다.
                   </p>
                 </div>
               </div>
@@ -1385,7 +1426,7 @@ export default function App() {
                 <div>
                   <span>◷</span>
                   <strong>운영 시간</strong>
-                  <small>09:00~21:00</small>
+                  <small>공간별·요일별 운영시간</small>
                 </div>
 
                 <div>
@@ -1408,17 +1449,17 @@ export default function App() {
               </div>
 
               <div className="setting-alert">
-                <strong>백엔드 API 연동 안내</strong>
+                  <strong>백엔드 API 연동 안내</strong>
 
                 <p>
                   예약 생성·조회·취소는 MariaDB에 저장됩니다.
-                  현재 사용자 ID는 개발용 1번으로 고정되어 있고,
-                  결제·환불 및 로그인 연동은 아직 진행 중입니다.
+                  로그인한 사용자 정보를 기준으로 예약을 처리합니다.
+                  결제·환불은 별도 연동 대상입니다.
                 </p>
 
                 <button
                   className="small-outline"
-                  onClick={resetDemo}
+                  onClick={refreshServerData}
                 >
                   서버 데이터 새로고침
                 </button>
@@ -1435,266 +1476,266 @@ export default function App() {
         </main>
       </div>
 
-      {/* 상세 이용 안내 팝업 */}
-      {showHelp && (
-        <div
-          className="modal-backdrop"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) {
-              setShowHelp(false);
-            }
-          }}
+{/* 상세 이용 안내 팝업 */}
+{showHelp && (
+  <div
+    className="modal-backdrop"
+    onMouseDown={(e) => {
+      if (e.target === e.currentTarget) {
+        setShowHelp(false);
+      }
+    }}
+  >
+    <div
+      className="guide-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="guide-title"
+    >
+      <div className="guide-header">
+        <div>
+          <span className="eyebrow">ONESLOT USER GUIDE</span>
+          <h2 id="guide-title">OneSlot 이용 가이드</h2>
+          <p>
+            공간 검색부터 예약, 이용 현황 확인,
+            예약 취소까지 안내해 드립니다.
+          </p>
+        </div>
+
+        <button
+          className="modal-close"
+          aria-label="도움말 닫기"
+          onClick={() => setShowHelp(false)}
         >
-          <div
-            className="guide-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="guide-title"
-          >
-            <div className="guide-header">
-              <div>
-                <span className="eyebrow">ONESLOT USER GUIDE</span>
-                <h2 id="guide-title">OneSlot 이용 가이드</h2>
-                <p>
-                  공간 검색부터 예약, 이용 현황 확인,
-                  예약 취소까지 안내해 드립니다.
-                </p>
-              </div>
+          ✕
+        </button>
+      </div>
 
-              <button
-                className="modal-close"
-                aria-label="도움말 닫기"
-                onClick={() => setShowHelp(false)}
-              >
-                ✕
-              </button>
+      <div className="guide-body">
+        <section className="guide-section">
+          <h3>01. 공간 예약하기</h3>
+          <ol>
+            <li>
+              왼쪽 메뉴에서 <strong>공간 예약</strong>을
+              선택합니다.
+            </li>
+            <li>
+              예약하려는 날짜를 선택합니다.
+              날짜 좌우의 화살표로 다른 날짜를
+              확인할 수도 있습니다.
+            </li>
+            <li>
+              공간별 예약 현황에서 원하는 공간의
+              <strong> 예약</strong> 버튼을 누르거나
+              빈 시간대를 클릭합니다.
+            </li>
+            <li>
+              예약 팝업에서 공간, 날짜,
+              시작 시간, 종료 시간, 사용 목적을
+              입력합니다.
+            </li>
+            <li>
+              선택한 시간이 예약 가능하면
+              <strong> 예약 확정하기</strong>를
+              클릭합니다.
+            </li>
+            <li>
+              예약이 완료되면
+              <strong> 나의 예약</strong> 메뉴에서
+              확인할 수 있습니다.
+            </li>
+          </ol>
+        </section>
+
+        <section className="guide-section">
+          <h3>02. 예약 시간 선택 기준</h3>
+
+          <div className="guide-rule-grid">
+            <div>
+              <span>운영 시간</span>
+              <strong>공간별·요일별 운영시간</strong>
             </div>
 
-            <div className="guide-body">
-              <section className="guide-section">
-                <h3>01. 공간 예약하기</h3>
-                <ol>
-                  <li>
-                    왼쪽 메뉴에서 <strong>공간 예약</strong>을
-                    선택합니다.
-                  </li>
-                  <li>
-                    예약하려는 날짜를 선택합니다.
-                    날짜 좌우의 화살표로 다른 날짜를
-                    확인할 수도 있습니다.
-                  </li>
-                  <li>
-                    공간별 예약 현황에서 원하는 공간의
-                    <strong> 예약</strong> 버튼을 누르거나
-                    빈 시간대를 클릭합니다.
-                  </li>
-                  <li>
-                    예약 팝업에서 공간, 날짜,
-                    시작 시간, 종료 시간, 사용 목적을
-                    입력합니다.
-                  </li>
-                  <li>
-                    선택한 시간이 예약 가능하면
-                    <strong> 예약 확정하기</strong>를
-                    클릭합니다.
-                  </li>
-                  <li>
-                    예약이 완료되면
-                    <strong> 나의 예약</strong> 메뉴에서
-                    확인할 수 있습니다.
-                  </li>
-                </ol>
-              </section>
-
-              <section className="guide-section">
-                <h3>02. 예약 시간 선택 기준</h3>
-
-                <div className="guide-rule-grid">
-                  <div>
-                    <span>운영 시간</span>
-                    <strong>09:00 ~ 21:00</strong>
-                  </div>
-
-                  <div>
-                    <span>예약 시간 단위</span>
-                    <strong>10분 간격</strong>
-                  </div>
-
-                  <div>
-                    <span>최소 예약 시간</span>
-                    <strong>10분</strong>
-                  </div>
-
-                  <div>
-                    <span>예약 가능 조건</span>
-                    <strong>중복되지 않는 시간</strong>
-                  </div>
-                </div>
-
-                <p>
-                  시작 시간과 종료 시간을 각각 직접
-                  선택할 수 있습니다. 반드시 1시간 단위로
-                  예약할 필요는 없습니다.
-                </p>
-
-                <div className="guide-example">
-                  <strong>예약 예시</strong>
-                  <div className="guide-time-bars">
-                    <div className="guide-time-booked">
-                      09:00 ~ 10:10
-                      <small>기존 예약</small>
-                    </div>
-                    <div className="guide-time-free">
-                      10:10 ~ 11:00
-                      <small>새 예약 가능</small>
-                    </div>
-                  </div>
-                  <p>
-                    첫 번째 사용자가 09:00부터
-                    10:10까지 이용한다면, 다른 사용자는
-                    10:10부터 바로 예약할 수 있습니다.
-                  </p>
-                </div>
-              </section>
-
-              <section className="guide-section">
-                <h3>03. 예약 현황 시간표 보는 방법</h3>
-
-                <div className="guide-legend">
-                  <span>
-                    <i className="guide-dot reserved" />
-                    다른 사용자가 예약한 시간
-                  </span>
-                  <span>
-                    <i className="guide-dot mine" />
-                    내가 예약한 시간
-                  </span>
-                  <span>
-                    <i className="guide-dot available" />
-                    예약 가능한 시간
-                  </span>
-                </div>
-
-                <p>
-                  같은 공간에서 기존 예약과 시간이
-                  겹치면 예약할 수 없습니다.
-                  예약 종료 시각과 새 예약 시작 시각이
-                  같은 것은 허용됩니다.
-                </p>
-
-                <p>
-                  오늘 날짜에 이미 지난 시간은
-                  예약할 수 없습니다.
-                </p>
-              </section>
-
-              <section className="guide-section">
-                <h3>04. 예약 내역 조회 및 취소</h3>
-
-                <ol>
-                  <li>
-                    왼쪽 메뉴에서
-                    <strong> 나의 예약</strong>을 클릭합니다.
-                  </li>
-                  <li>
-                    예약한 공간, 날짜, 시작·종료 시간,
-                    이용 시간을 확인합니다. 시간 변경은 <strong>예약 변경</strong> 버튼에서 할 수 있습니다.
-                  </li>
-                  <li>
-                    취소할 예약의
-                    <strong> 예약 취소</strong> 버튼을
-                    누릅니다.
-                  </li>
-                  <li>
-                    확인 창에서
-                    <strong> 예약 취소</strong>를
-                    다시 클릭합니다.
-                  </li>
-                  <li>
-                    취소한 예약은 취소 내역에 표시되며
-                    해당 시간은 다시 예약 가능 상태가 됩니다.
-                  </li>
-                </ol>
-
-                <div className="guide-notice">
-                  실제 서비스의 결제 취소·환불 정책은 팀 결제 기능과 통합한 후 적용됩니다.
-                  현재는 개발용 사용자 ID 1로 예약 API를 테스트합니다.
-                </div>
-              </section>
-
-              <section className="guide-section">
-                <h3>05. 메뉴별 기능 안내</h3>
-
-                <div className="guide-menu-table">
-                  <div>
-                    <strong>대시보드</strong>
-                    <span>
-                      전체 공간 수, 선택 날짜의 예약 현황,
-                      나의 예약 건수를 확인합니다.
-                    </span>
-                  </div>
-                  <div>
-                    <strong>공간 예약</strong>
-                    <span>
-                      날짜별 시간표를 확인하고
-                      원하는 시간을 예약합니다.
-                    </span>
-                  </div>
-                  <div>
-                    <strong>공간 둘러보기</strong>
-                    <span>
-                      공간별 위치, 수용 인원, 시설을
-                      확인하고 예약 화면으로 이동합니다.
-                    </span>
-                  </div>
-                  <div>
-                    <strong>나의 예약</strong>
-                    <span>
-                      현재 예약 내역을 확인하고
-                      예약을 변경하거나 취소합니다.
-                    </span>
-                  </div>
-                  <div>
-                    <strong>이용 현황</strong>
-                    <span>
-                      선택 날짜의 공간별 예약 시간과
-                      이용률을 확인합니다.
-                    </span>
-                  </div>
-                  <div>
-                    <strong>설정</strong>
-                    <span>
-                      예약 운영 기준을 확인하고
-                      데모 데이터를 초기화합니다.
-                    </span>
-                  </div>
-                </div>
-              </section>
-
-              <section className="guide-section">
-                <h3>06. 꼭 알아두세요</h3>
-
-                <div className="guide-notice">
-                  <strong>예약 API 연동 테스트 버전입니다.</strong>
-                  <p>예약 생성·조회·취소는 Spring Boot 및 MariaDB를 사용합니다.</p>
-                  <p>로그인은 아직 연결되지 않아 개발용 사용자 ID 1을 사용합니다.
-                    결제·환불 기능과 관리자는 별도 연동이 필요합니다.</p>
-                </div>
-              </section>
+            <div>
+              <span>예약 시간 단위</span>
+              <strong>10분 간격</strong>
             </div>
 
-            <div className="guide-footer">
-              <span>OneSlot · 사용자 이용 안내</span>
-              <button
-                className="primary-button"
-                onClick={() => setShowHelp(false)}
-              >
-                확인했습니다
-              </button>
+            <div>
+              <span>최소 예약 시간</span>
+              <strong>10분</strong>
+            </div>
+
+            <div>
+              <span>예약 가능 조건</span>
+              <strong>중복되지 않는 시간</strong>
             </div>
           </div>
-        </div>
-      )}
+
+          <p>
+            시작 시간과 종료 시간을 각각 직접
+            선택할 수 있습니다. 반드시 1시간 단위로
+            예약할 필요는 없습니다.
+          </p>
+
+          <div className="guide-example">
+            <strong>예약 예시</strong>
+            <div className="guide-time-bars">
+              <div className="guide-time-booked">
+                09:00 ~ 10:10
+                <small>기존 예약</small>
+              </div>
+              <div className="guide-time-free">
+                10:10 ~ 11:00
+                <small>새 예약 가능</small>
+              </div>
+            </div>
+            <p>
+              첫 번째 사용자가 09:00부터
+              10:10까지 이용한다면, 다른 사용자는
+              10:10부터 바로 예약할 수 있습니다.
+            </p>
+          </div>
+        </section>
+
+        <section className="guide-section">
+          <h3>03. 예약 현황 시간표 보는 방법</h3>
+
+          <div className="guide-legend">
+            <span>
+              <i className="guide-dot reserved" />
+              다른 사용자가 예약한 시간
+            </span>
+            <span>
+              <i className="guide-dot mine" />
+              내가 예약한 시간
+            </span>
+            <span>
+              <i className="guide-dot available" />
+              예약 가능한 시간
+            </span>
+          </div>
+
+          <p>
+            같은 공간에서 기존 예약과 시간이
+            겹치면 예약할 수 없습니다.
+            예약 종료 시각과 새 예약 시작 시각이
+            같은 것은 허용됩니다.
+          </p>
+
+          <p>
+            오늘 날짜에 이미 지난 시간은
+            예약할 수 없습니다.
+          </p>
+        </section>
+
+        <section className="guide-section">
+          <h3>04. 예약 내역 조회 및 취소</h3>
+
+          <ol>
+            <li>
+              왼쪽 메뉴에서
+              <strong> 나의 예약</strong>을 클릭합니다.
+            </li>
+            <li>
+              예약한 공간, 날짜, 시작·종료 시간,
+              이용 시간을 확인합니다. 시간 변경은 <strong>예약 변경</strong> 버튼에서 할 수 있습니다.
+            </li>
+            <li>
+              취소할 예약의
+              <strong> 예약 취소</strong> 버튼을
+              누릅니다.
+            </li>
+            <li>
+              확인 창에서
+              <strong> 예약 취소</strong>를
+              다시 클릭합니다.
+            </li>
+            <li>
+              취소한 예약은 취소 내역에 표시되며
+              해당 시간은 다시 예약 가능 상태가 됩니다.
+            </li>
+          </ol>
+
+          <div className="guide-notice">
+            실제 서비스의 결제 취소·환불 정책은 팀 결제 기능과 통합한 후 적용됩니다.
+            예약은 로그인한 사용자 기준으로 처리됩니다.
+          </div>
+        </section>
+
+        <section className="guide-section">
+          <h3>05. 메뉴별 기능 안내</h3>
+
+          <div className="guide-menu-table">
+            <div>
+              <strong>대시보드</strong>
+              <span>
+                전체 공간 수, 선택 날짜의 예약 현황,
+                나의 예약 건수를 확인합니다.
+              </span>
+            </div>
+            <div>
+              <strong>공간 예약</strong>
+              <span>
+                날짜별 시간표를 확인하고
+                원하는 시간을 예약합니다.
+              </span>
+            </div>
+            <div>
+              <strong>공간 둘러보기</strong>
+              <span>
+                공간별 위치, 수용 인원, 시설을
+                확인하고 예약 화면으로 이동합니다.
+              </span>
+            </div>
+            <div>
+              <strong>나의 예약</strong>
+              <span>
+                현재 예약 내역을 확인하고
+                예약을 변경하거나 취소합니다.
+              </span>
+            </div>
+            <div>
+              <strong>이용 현황</strong>
+              <span>
+                선택 날짜의 공간별 예약 시간과
+                이용률을 확인합니다.
+              </span>
+            </div>
+            <div>
+              <strong>설정</strong>
+              <span>
+                예약 운영 기준을 확인하고
+                서버 데이터를 새로고침합니다.
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <section className="guide-section">
+          <h3>06. 꼭 알아두세요</h3>
+
+          <div className="guide-notice">
+            <strong>예약 API 연동 테스트 버전입니다.</strong>
+            <p>예약 생성·조회·취소는 Spring Boot 및 MariaDB를 사용합니다.</p>
+            <p>로그인 사용자 정보가 예약에 적용됩니다.
+            결제·환불 기능은 별도 연동이 필요합니다.</p>
+          </div>
+        </section>
+      </div>
+
+      <div className="guide-footer">
+        <span>OneSlot · 사용자 이용 안내</span>
+        <button
+          className="primary-button"
+          onClick={() => setShowHelp(false)}
+        >
+          확인했습니다
+        </button>
+      </div>
+    </div>
+  </div>
+)}
 
       {/* 예약 팝업 */}
       {modalOpen && (
@@ -1742,14 +1783,14 @@ export default function App() {
                     )
                   }
                 >
-                  {ROOMS.map((r) => (
+                  {!room && <option value={roomId ?? ""} disabled>공간을 선택하세요</option>}
+                  {rooms.map((r) => (
                     <option
                       value={r.id}
                       key={r.id}
-                      disabled={!connectedSpaceIds.includes(r.id) || (editingBooking && r.id !== editingBooking.roomId)}
+                      disabled={!!editingBooking && r.id !== editingBooking.roomId}
                     >
                       {r.name} · {r.capacity}명
-                      {!connectedSpaceIds.includes(r.id) ? " (준비 중)" : ""}
                     </option>
                   ))}
                 </select>
@@ -1767,11 +1808,13 @@ export default function App() {
                 />
               </label>
 
+              {!ready ? <div className="warning-box">운영시간을 불러오는 중이거나 조회에 실패했습니다.</div> : !room ? <div className="warning-box">현재 운영 중이지 않은 공간입니다. 다른 공간을 선택해 주세요.</div> : !selectedHours ? <div className="warning-box">해당 날짜에는 운영하지 않는 공간입니다.</div> : <p>운영시간: {toTime(selectedHours.open)} ~ {toTime(selectedHours.close)}</p>}
               <div className="time-input-grid">
                 <label className="form-field">
                   <span>시작 시간</span>
 
                   <select
+                    disabled={!ready || !selectedHours}
                     value={start}
                     onChange={(e) => {
                       const nextStart =
@@ -1807,6 +1850,7 @@ export default function App() {
                   <span>종료 시간</span>
 
                   <select
+                    disabled={!ready || !selectedHours}
                     value={end}
                     onChange={(e) =>
                       setEnd(
@@ -1905,8 +1949,8 @@ export default function App() {
                   createReservation
                 }
               >
-                {saving ? "저장 중..." : canReserve
-                  ? (editingBooking ? "변경 저장하기" : "예약 요청하기")
+                  {saving ? "저장 중..." : canReserve
+                    ? (editingBooking ? "변경 저장하기" : "예약 요청하기")
                   : "예약 불가능"}
               </button>
             </div>
@@ -1926,11 +1970,7 @@ export default function App() {
 
             <p>
               {
-                ROOMS.find(
-                  (r) =>
-                    r.id ===
-                    cancelTarget.roomId
-                )?.name
+                roomLabel(rooms, cancelTarget.roomId).name
               }
             </p>
 

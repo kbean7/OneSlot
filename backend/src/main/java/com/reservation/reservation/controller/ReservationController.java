@@ -9,6 +9,7 @@ import java.util.Map;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -17,7 +18,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
+import com.reservation.global.security.LoginUser;
 import com.reservation.reservation.dto.AvailabilityResponse;
 import com.reservation.reservation.dto.ReservationCreateRequest;
 import com.reservation.reservation.dto.ReservationUpdateRequest;
@@ -42,10 +45,13 @@ public class ReservationController {
 
     @PostMapping
     public ResponseEntity<Map<String, Object>> create(
+            @AuthenticationPrincipal LoginUser loginUser,
             @RequestBody ReservationCreateRequest request) {
 
+        Long userId = getLoginUserId(loginUser);
+
         Reservation r = reservationService.createReservation(
-                request.userId(),
+                userId,
                 request.spaceId(),
                 request.startAt(),
                 request.endAt()
@@ -64,12 +70,14 @@ public class ReservationController {
     }
 
     // ========================================
-    // 2. 사용자별 예약 목록 조회
+    // 2. 로그인 사용자 예약 목록 조회
     // ========================================
 
-    @GetMapping("/users/{userId}")
+    @GetMapping("/me")
     public List<Map<String, Object>> getMyReservations(
-            @PathVariable Long userId) {
+            @AuthenticationPrincipal LoginUser loginUser) {
+
+        Long userId = getLoginUserId(loginUser);
 
         return reservationService.getMyReservations(userId)
                 .stream()
@@ -92,10 +100,13 @@ public class ReservationController {
 
     @GetMapping("/spaces/{spaceId}/availability")
     public AvailabilityResponse getAvailability(
+            @AuthenticationPrincipal LoginUser loginUser,
             @PathVariable Long spaceId,
             @RequestParam
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
             LocalDate date) {
+
+        getLoginUserId(loginUser);
 
         return reservationService.getAvailability(
                 spaceId,
@@ -109,10 +120,21 @@ public class ReservationController {
 
     @GetMapping("/{reservationId}")
     public Map<String, Object> getReservation(
+            @AuthenticationPrincipal LoginUser loginUser,
             @PathVariable Long reservationId) {
+
+        Long userId = getLoginUserId(loginUser);
 
         Reservation r =
                 reservationService.getReservation(reservationId);
+
+        // 본인 예약인지 확인
+        if (!userId.equals(r.getUserId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "본인의 예약만 조회할 수 있습니다."
+            );
+        }
 
         return Map.of(
                 "reservationId", r.getId(),
@@ -133,12 +155,15 @@ public class ReservationController {
 
     @PatchMapping("/{reservationId}")
     public Map<String, Object> updateReservation(
+            @AuthenticationPrincipal LoginUser loginUser,
             @PathVariable Long reservationId,
             @RequestBody ReservationUpdateRequest request) {
 
+        Long userId = getLoginUserId(loginUser);
+
         Reservation r = reservationService.updateReservation(
                 reservationId,
-                request.userId(),
+                userId,
                 request.startAt(),
                 request.endAt()
         );
@@ -161,8 +186,10 @@ public class ReservationController {
 
     @PatchMapping("/{reservationId}/cancel")
     public Map<String, Object> cancelReservation(
-            @PathVariable Long reservationId,
-            @RequestParam Long userId) {
+            @AuthenticationPrincipal LoginUser loginUser,
+            @PathVariable Long reservationId) {
+
+        Long userId = getLoginUserId(loginUser);
 
         Reservation reservation =
                 reservationService.cancelReservation(
@@ -181,7 +208,31 @@ public class ReservationController {
     }
 
     // ========================================
-    // 7. 실제 유효 예약 상태 확인
+    // 7. 로그인 사용자 ID 반환
+    // ========================================
+
+    private int getTotalPrice(Reservation reservation) {
+
+        // Map.of는 null을 허용하지 않으므로 금액이 없던 예전 예약은 0으로 반환
+        return reservation.getTotalPrice() == null
+                ? 0
+                : reservation.getTotalPrice();
+    }
+
+    private Long getLoginUserId(LoginUser loginUser) {
+
+        if (loginUser == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "로그인이 필요합니다."
+            );
+        }
+
+        return loginUser.id();
+    }
+
+    // ========================================
+    // 8. 실제 유효 예약 상태 확인
     // ========================================
 
     private String getEffectiveStatus(Reservation reservation) {
@@ -201,16 +252,8 @@ public class ReservationController {
     }
 
     // ========================================
-    // 8. 결제대기 만료 시간 반환
+    // 9. 결제대기 만료 시간 반환
     // ========================================
-
-    private int getTotalPrice(Reservation reservation) {
-
-        // Map.of는 null을 허용하지 않으므로 금액이 없던 예전 예약은 0으로 반환
-        return reservation.getTotalPrice() == null
-                ? 0
-                : reservation.getTotalPrice();
-    }
 
     private String getExpiresAt(Reservation reservation) {
 

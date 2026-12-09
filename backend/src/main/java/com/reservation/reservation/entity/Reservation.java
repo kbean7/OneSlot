@@ -51,7 +51,7 @@ public class Reservation {
     // 결제 대기 만료 시간
     private LocalDateTime expiresAt;
 
-    // 예약 금액(원). 서버가 이용 시간 × 시간당 요금으로 계산 (결제 금액 검증 기준)
+    // 예약 금액(원). 서버가 이용 시간 × 시간당 요금으로 계산 (결제 금액 검증 기준, 담당: 양가연)
     @Column(name = "total_price")
     private Integer totalPrice;
 

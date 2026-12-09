@@ -21,13 +21,15 @@
 
 ## API
 
+모든 결제 API는 **로그인 필수**다. 요청 헤더 `Authorization: Bearer {토큰}`의 로그인 사용자(`@AuthenticationPrincipal LoginUser`)로 본인 확인을 하며, 요청에 `userId`를 담지 않는다.
+
 | 메서드 | URL | 설명 | 주요 오류 |
 |---|---|---|---|
-| POST | `/api/payments` | 결제 요청. body `{reservationId, userId}` → 주문번호·금액·남은 시간 | 403, 404, 409(확정됨·마감·금액 없음·승인 중) |
-| POST | `/api/payments/confirm` | 결제창 성공 후 승인. body `{paymentKey, orderId, amount, userId}` | 400(금액 불일치·PG 거절), 409, 504 |
-| GET | `/api/payments/users/{userId}` | 결제·환불 내역 | |
-| GET | `/api/payments/reservations/{id}/refund-quote?userId=` | 예상 환불률·금액 | 403, 409(이용 시작 후) |
-| POST | `/api/payments/reservations/{id}/cancel` | 예약 취소 + 환불. body `{userId, reason}` | 403, 409(중복·이용 시작 후), 502, 504 |
+| POST | `/api/payments` | 결제 요청. body `{reservationId}` → 주문번호·금액·남은 시간 | 403, 404, 409(확정됨·마감·금액 없음·승인 중) |
+| POST | `/api/payments/confirm` | 결제창 성공 후 승인. body `{paymentKey, orderId, amount}` | 400(금액 불일치·PG 거절), 409, 504 |
+| GET | `/api/payments/me` | 내 결제·환불 내역 | |
+| GET | `/api/payments/reservations/{id}/refund-quote` | 예상 환불률·금액 | 403, 409(이용 시작 후) |
+| POST | `/api/payments/reservations/{id}/cancel` | 예약 취소 + 환불. body `{reason}` | 403, 409(중복·이용 시작 후), 502, 504 |
 
 오류 응답: `{ "code": 409, "message": "...", "timestamp": "..." }`
 

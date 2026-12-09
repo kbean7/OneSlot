@@ -4,7 +4,7 @@ import java.time.LocalDateTime;
 
 /**
  * 결제 API 요청·응답 모음.
- * userId는 로그인(JWT) 기능이 붙기 전까지 요청에 직접 담는다. (예약 API와 같은 방식)
+ * 사용자는 컨트롤러에서 로그인 사용자(JWT)로 확인하므로 요청에 userId를 담지 않는다.
  */
 public final class PaymentDtos {
 
@@ -12,7 +12,7 @@ public final class PaymentDtos {
     }
 
     /** POST /api/payments : 결제 요청 */
-    public record PaymentCreateRequest(Long reservationId, Long userId) {}
+    public record PaymentCreateRequest(Long reservationId) {}
 
     /** 결제창(토스 SDK requestPayment)에 넘길 값 */
     public record PaymentReadyResponse(
@@ -26,7 +26,10 @@ public final class PaymentDtos {
             long remainingSeconds
     ) {}
 
-    /** POST /api/payments/confirm : 결제창 성공 후 승인 요청 (successUrl 쿼리값 그대로) */
+    /**
+     * POST /api/payments/confirm : 결제창 성공 후 승인 요청 (successUrl 쿼리값 그대로)
+     * userId는 클라이언트가 보내지 않는다. 컨트롤러가 로그인 사용자 ID로 채워서 서비스에 넘긴다.
+     */
     public record PaymentConfirmRequest(String paymentKey, String orderId, Integer amount, Long userId) {}
 
     public record PaymentResponse(
@@ -49,7 +52,7 @@ public final class PaymentDtos {
     ) {}
 
     /** POST /api/payments/reservations/{id}/cancel : 예약 취소 + 환불 */
-    public record CancelRequest(Long userId, String reason) {}
+    public record CancelRequest(String reason) {}
 
     public record CancelResponse(
             Long reservationId,
@@ -59,7 +62,7 @@ public final class PaymentDtos {
             String paymentStatus
     ) {}
 
-    /** GET /api/payments/users/{userId} : 결제·환불 내역 */
+    /** GET /api/payments/me : 내 결제·환불 내역 */
     public record PaymentHistoryItem(
             Long paymentId,
             Long reservationId,
