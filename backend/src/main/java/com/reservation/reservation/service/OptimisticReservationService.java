@@ -1,23 +1,24 @@
-
 package com.reservation.reservation.service;
+
+import java.sql.SQLException;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.List;
+
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.http.HttpStatus;
+import org.springframework.orm.jpa.JpaSystemException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.reservation.reservation.entity.Reservation;
 import com.reservation.reservation.entity.ReservationStatus;
 import com.reservation.reservation.repository.ReservationRepository;
 import com.reservation.space.entity.Space;
 import com.reservation.space.repository.SpaceRepository;
-
-import org.springframework.dao.CannotAcquireLockException;
-import org.springframework.dao.OptimisticLockingFailureException;
-import org.springframework.http.HttpStatus;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.web.server.ResponseStatusException;
-
-import java.time.LocalDateTime;
-import java.time.LocalTime;
-import java.util.List;
 
 @Service
 public class OptimisticReservationService {
@@ -108,18 +109,36 @@ public class OptimisticReservationService {
             });
 
         } catch (OptimisticLockingFailureException e) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "동시에 다른 예약이 처리되었습니다.",
-                    e
-            );
-        } catch (CannotAcquireLockException e) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "DB 잠금 충돌로 예약에 실패했습니다.",
-                    e
-            );
-        }
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "동시에 다른 예약이 처리되었습니다.",
+                        e
+                );
+            } catch (CannotAcquireLockException e) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "DB 잠금 충돌로 예약에 실패했습니다.",
+                        e
+                );
+            } catch (JpaSystemException e) {
+                Throwable cause = e;
+
+                while (cause != null) {
+                    if (cause instanceof SQLException sqlException
+                            && sqlException.getErrorCode() == 1020
+                            && "HY000".equals(sqlException.getSQLState())) {
+                        throw new ResponseStatusException(
+                                HttpStatus.CONFLICT,
+                                "동시 예약 처리 중 충돌이 발생했습니다. 다시 시도해 주세요.",
+                                e
+                        );
+                    }
+
+                    cause = cause.getCause();
+                }
+
+                throw e;
+            }
     }
 
     private void validate(
