@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 결제·환불·만료 통합 테스트 (H2 + 가짜 PG)
  * 실행: ./gradlew test --tests "com.reservation.payment.*"
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @ActiveProfiles("test")
 class PaymentFlowTest {
 
